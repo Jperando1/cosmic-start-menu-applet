@@ -84,10 +84,18 @@ Bind it to Super (`Super_L`). Press Super and the menu opens.
 
 - **Open:** click the panel button, or press Super.
 - **Search:** just start typing.
-- **Right-click an app** in the list or tiles for pin / resize / rename /
-  "add to favourites" / app actions.
-- **Edit a tile group:** right-click a tile and choose **Edit**. Tap a tile
-  to pick it up and tap where it should go.
+- **Right-click an app** in the list for pin / "add to favourites" / app
+  actions. Right-click a tile to unpin or rename it.
+- **Edit a tile group:** choose **Edit** above the tiles. While editing,
+  right-click a tile for colour, picture, resize, and move-to-group options.
+  The neutral tile finish stays grey in dark mode and becomes a soft
+  grey-white in light mode; the same colour is available as a per-tile swatch.
+  Tap a tile to pick it up and tap where it should go.
+- **Tile folders:** while editing, right-click blank space in a tile group
+  and choose **Add folder**. The folder appears in that group. Pick an app
+  tile first to create it with that app, or pick an app and tap an existing
+  folder to move it inside.
+  Right-click a folder to rename it or remove it while keeping its apps pinned.
 - **Settings:** open the menu and choose **Start Menu Settings** at the bottom
   of the app list. You can also run `cosmic-start-menu-applet --settings`.
 

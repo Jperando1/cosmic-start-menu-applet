@@ -206,19 +206,36 @@ fn tile_component(theme: &cosmic::Theme) -> cosmic::cosmic_theme::Component {
 /// as a surface, thin enough that the blur behind still shows.
 const FROSTED_TILE_ALPHA: f32 = 0.88;
 
+/// The neutral tile colour: retain the current COSMIC surface in dark mode,
+/// but soften bright surfaces to a slightly grey white in light mode.
+fn adaptive_tile_background(base: Color) -> Color {
+    if is_light(base) {
+        Color {
+            r: 242.0 / 255.0,
+            g: 242.0 / 255.0,
+            b: 242.0 / 255.0,
+            a: base.a,
+        }
+    } else {
+        base
+    }
+}
+
+/// The theme-adaptive neutral fill used by the default tile finish and its
+/// matching colour swatch.
+pub fn theme_tile_color(theme: &cosmic::Theme) -> Color {
+    adaptive_tile_background(Color::from(tile_component(theme).base))
+}
+
 /// Fill and edge width for a finish. One place, so a button tile and a
 /// container tile cannot disagree about what "frosted" means.
-fn finish_paint(
-    theme: &cosmic::Theme,
-    finish: TileFinish,
-    fill: cosmic::cosmic_theme::palette::Srgba,
-) -> (Option<Color>, f32) {
+fn finish_paint(theme: &cosmic::Theme, finish: TileFinish, fill: Color) -> (Option<Color>, f32) {
     let mut fill = fill;
     match finish {
-        TileFinish::Solid => (Some(Color::from(fill)), 1.0),
+        TileFinish::Solid => (Some(fill), 1.0),
         TileFinish::Frosted => {
-            fill.alpha *= FROSTED_TILE_ALPHA;
-            (Some(Color::from(fill)), 1.0)
+            fill.a *= FROSTED_TILE_ALPHA;
+            (Some(fill), 1.0)
         }
         TileFinish::Outline => (None, 1.0),
         TileFinish::Accent => (Some(Color::from(theme.cosmic().accent_color())), 0.0),
@@ -387,11 +404,7 @@ pub fn image_tile_class() -> button::ButtonClass {
 /// A tile button in the frost-aware card colour, with that component's hover
 /// and pressed washes. Text and icon colours are left unset so they inherit.
 pub fn tile_button_class(finish: TileFinish) -> button::ButtonClass {
-    fn style(
-        theme: &cosmic::Theme,
-        finish: TileFinish,
-        fill: cosmic::cosmic_theme::palette::Srgba,
-    ) -> button::Style {
+    fn style(theme: &cosmic::Theme, finish: TileFinish, fill: Color) -> button::Style {
         let (fill, edge) = finish_paint(theme, finish, fill);
         let border = tile_border(theme, edge);
         button::Style {
@@ -411,18 +424,32 @@ pub fn tile_button_class(finish: TileFinish) -> button::ButtonClass {
 
     button::ButtonClass::Custom {
         active: Box::new(move |focused, theme| {
-            let mut s = style(theme, finish, tile_component(theme).base);
+            let mut s = style(theme, finish, theme_tile_color(theme));
             if focused {
                 focus_ring(&mut s, theme);
             }
             s
         }),
-        disabled: Box::new(move |theme| style(theme, finish, tile_component(theme).disabled)),
+        disabled: Box::new(move |theme| {
+            style(
+                theme,
+                finish,
+                adaptive_tile_background(Color::from(tile_component(theme).disabled)),
+            )
+        }),
         hovered: Box::new(move |_focused, theme| {
-            style(theme, TileFinish::Solid, tile_component(theme).hover)
+            style(
+                theme,
+                TileFinish::Solid,
+                Color::from(tile_component(theme).hover),
+            )
         }),
         pressed: Box::new(move |_focused, theme| {
-            style(theme, TileFinish::Solid, tile_component(theme).pressed)
+            style(
+                theme,
+                TileFinish::Solid,
+                Color::from(tile_component(theme).pressed),
+            )
         }),
     }
 }
@@ -533,5 +560,23 @@ mod tests {
     fn light_fills_take_black_content_dark_take_white() {
         assert!(is_light(Color::from_rgb8(255, 185, 0)));
         assert!(!is_light(Color::from_rgb8(0, 120, 215)));
+    }
+
+    #[test]
+    fn adaptive_tile_background_keeps_dark_and_softens_light_fills() {
+        let dark = Color::from_rgb8(64, 64, 64);
+        assert_eq!(adaptive_tile_background(dark), dark);
+
+        let light = Color {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.5,
+        };
+        let softened = adaptive_tile_background(light);
+        assert!((softened.r - 242.0 / 255.0).abs() < 1e-5);
+        assert!((softened.g - 242.0 / 255.0).abs() < 1e-5);
+        assert!((softened.b - 242.0 / 255.0).abs() < 1e-5);
+        assert_eq!(softened.a, light.a);
     }
 }

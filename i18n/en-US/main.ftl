@@ -1,0 +1,9 @@
+pos-top = Top center
+pos-centre = Bottom center
+settings-reset-hint = Replaces your groups with the dock’s favorites.
+right-favourites = Favorites
+fav-add = Add to favorites
+fav-remove = Remove from favorites
+ctx-colour = Tile color
+tile-colour-grey = Gray
+settings-tile-colors = Color tiles from icon

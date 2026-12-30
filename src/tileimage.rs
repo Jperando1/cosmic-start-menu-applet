@@ -7,10 +7,9 @@
 //! to the tile and multiply each pixel by a rounded-rectangle coverage mask,
 //! so the corners simply are not drawn.
 //!
-//! Decoding and masking are cached by the picture and the exact size and
-//! radius asked for, so a frame reuses the handle rather than rebuilding it.
+//! Decoding and masking are cached by picture, size and radius in a bounded
+//! LRU, so a frame reuses the handle rather than rebuilding it.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 use cosmic::widget::image::Handle;
@@ -35,17 +34,21 @@ pub fn masked(path: &str, w: f32, h: f32, radius: f32) -> Option<Handle> {
         h: h.round().max(1.0) as u32,
         radius: radius.round().max(0.0) as u32,
     };
-    static CACHE: Mutex<Option<HashMap<Key, Handle>>> = Mutex::new(None);
+    static CACHE: Mutex<Option<crate::cache::ByteLruCache<Key, Handle>>> = Mutex::new(None);
     if let Ok(mut guard) = CACHE.lock() {
-        if let Some(hit) = guard.get_or_insert_with(HashMap::new).get(&key) {
-            return Some(hit.clone());
+        if let Some(hit) = guard
+            .get_or_insert_with(|| crate::cache::ByteLruCache::new(64 * 1024 * 1024, 256))
+            .get(&key)
+        {
+            return Some(hit);
         }
     }
     let handle = build(&key)?;
+    let bytes = key.w.saturating_mul(key.h).saturating_mul(4) as usize;
     if let Ok(mut guard) = CACHE.lock() {
         guard
-            .get_or_insert_with(HashMap::new)
-            .insert(key, handle.clone());
+            .get_or_insert_with(|| crate::cache::ByteLruCache::new(64 * 1024 * 1024, 256))
+            .insert(key, handle.clone(), bytes);
     }
     Some(handle)
 }

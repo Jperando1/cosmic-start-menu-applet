@@ -29,6 +29,9 @@ pub enum TileFinish {
     Accent,
 }
 
+/// Reserved `Tile::color` value for a theme-adaptive neutral tile fill.
+pub const THEME_TILE_COLOR: &str = "@theme";
+
 /// How the middle column organises apps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -181,13 +184,17 @@ pub enum RightSide {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tile {
-    pub app: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// App tiles inside a folder. Nested folders are not created by the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Vec<Tile>>,
     #[serde(default)]
     pub size: TileSize,
     /// The user's own name for the tile, over the app's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// The tile's own fill, `#rrggbb`, over the theme's finish.
+    /// The tile's own fill, `#rrggbb` or [`THEME_TILE_COLOR`], over the theme's finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     /// A picture drawn as the tile's background, by path.
@@ -210,7 +217,8 @@ impl Tile {
     /// A plain Medium tile, as pinning makes it.
     pub fn medium(app: impl Into<String>) -> Self {
         Self {
-            app: app.into(),
+            app: Some(app.into()),
+            folder: None,
             size: TileSize::Medium,
             label: None,
             color: None,
@@ -219,6 +227,32 @@ impl Tile {
             motion: crate::tilemotion::Motion::default(),
             icon_over_image: false,
         }
+    }
+
+    pub fn folder(name: impl Into<String>) -> Self {
+        Self {
+            app: None,
+            folder: Some(Vec::new()),
+            size: TileSize::Medium,
+            label: Some(name.into()),
+            color: None,
+            image: None,
+            source: None,
+            motion: crate::tilemotion::Motion::default(),
+            icon_over_image: false,
+        }
+    }
+
+    pub fn app_id(&self) -> Option<&str> {
+        self.app.as_deref()
+    }
+
+    pub fn folder_tiles(&self) -> Option<&[Tile]> {
+        self.folder.as_deref()
+    }
+
+    pub fn is_folder(&self) -> bool {
+        self.folder.is_some()
     }
 }
 
@@ -306,13 +340,14 @@ const HEADER: &str = "\
 # `locked` hides the menu's own view switches; use the Settings window.
 # `[system_panel]` picks the rail's default apps (desktop ids) and which
 # of the browser / files / terminal / task-manager shortcuts are shown.
-# A tile's `color` is `#rrggbb` and `image` a picture's path; either wins
-# over `finish`. `show_tile_names` hides tile captions when false.
+# A tile's `color` is `#rrggbb` or `@theme` (the theme-adaptive neutral fill),
+# and `image` a picture's path; either wins over `finish`. `show_tile_names` hides tile captions when false.
 # `tile_colors_from_icon` fills a tile with its icon's brand colour unless
 # the tile sets its own `color` or `image`; off falls back to `finish`.
 # `motion` plays a GIF tile: loop (default) | once | on_highlight. A still
 # picture ignores it. `icon_over_image` draws the app icon over the picture
 # (default off); unused when no picture is set.
+# A folder tile has `folder = [{ app = \"desktop-id\" }, ...]` and uses `label` as its name.
 ";
 
 /// The dock's favourites file is a RON list of strings. Pull the quoted
@@ -515,7 +550,7 @@ impl Config {
         self.groups.get_mut(g).and_then(|g| g.tiles.get_mut(t))
     }
 
-    /// Set or clear a tile's own fill colour (`#rrggbb`).
+    /// Set or clear a tile's own fill colour (`#rrggbb` or [`THEME_TILE_COLOR`]).
     pub fn set_tile_color(&mut self, at: TileRef, color: Option<String>) {
         if let Some(tile) = self.tile_mut(at) {
             tile.color = color;
@@ -549,8 +584,8 @@ impl Config {
     pub fn nth_tile(&self, installed: &HashSet<&str>, n: usize) -> Option<&str> {
         (0..self.groups.len())
             .flat_map(|g| self.visible_tiles(g, installed))
+            .filter_map(|(_, t)| t.app_id())
             .nth(n.checked_sub(1)?)
-            .map(|(_, t)| t.app.as_str())
     }
 
     /// Whether search shows this launcher section.
@@ -569,9 +604,13 @@ impl Config {
     }
 
     pub fn is_pinned(&self, app: &str) -> bool {
-        self.groups
-            .iter()
-            .any(|g| g.tiles.iter().any(|t| t.app == app))
+        self.groups.iter().any(|g| {
+            g.tiles.iter().any(|t| {
+                t.app_id() == Some(app)
+                    || t.folder_tiles()
+                        .is_some_and(|tiles| tiles.iter().any(|tile| tile.app_id() == Some(app)))
+            })
+        })
     }
 
     /// Append a Medium tile to the first group, creating it if needed.
@@ -587,8 +626,109 @@ impl Config {
 
     pub fn unpin(&mut self, app: &str) {
         for g in &mut self.groups {
-            g.tiles.retain(|t| t.app != app);
+            g.tiles.retain_mut(|t| {
+                if t.app_id() == Some(app) {
+                    return false;
+                }
+                if let Some(apps) = &mut t.folder {
+                    apps.retain(|tile| tile.app_id() != Some(app));
+                }
+                true
+            });
         }
+    }
+
+    pub fn add_folder(&mut self, group: usize, name: String) -> Option<TileRef> {
+        let tiles = &mut self.groups.get_mut(group)?.tiles;
+        let at = (group, tiles.len());
+        tiles.push(Tile::folder(name));
+        Some(at)
+    }
+
+    /// Move an app tile into a new folder appended to `group`.
+    pub fn make_folder_with_tile(&mut self, at: TileRef, group: usize, name: String) -> bool {
+        if group >= self.groups.len() {
+            return false;
+        }
+        let Some(tile) = self.groups.get(at.0).and_then(|g| g.tiles.get(at.1)) else {
+            return false;
+        };
+        if tile.is_folder() {
+            return false;
+        }
+        if tile.app_id().is_none() {
+            return false;
+        }
+        let member = self.groups[at.0].tiles.remove(at.1);
+        self.groups[group].tiles.push(Tile {
+            folder: Some(vec![member]),
+            ..Tile::folder(name)
+        });
+        true
+    }
+
+    /// Move an app tile into a folder, removing it from the top-level grid.
+    pub fn move_into_folder(&mut self, from: TileRef, to: TileRef) -> bool {
+        if from == to {
+            return false;
+        }
+        let Some(app) = self
+            .groups
+            .get(from.0)
+            .and_then(|g| g.tiles.get(from.1))
+            .filter(|tile| !tile.is_folder())
+            .and_then(Tile::app_id)
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        let Some(apps) = self
+            .groups
+            .get(to.0)
+            .and_then(|g| g.tiles.get(to.1))
+            .and_then(|t| t.folder_tiles())
+        else {
+            return false;
+        };
+        if apps.iter().any(|tile| tile.app_id() == Some(app.as_str())) {
+            return false;
+        }
+        let removed = self.groups[from.0].tiles.remove(from.1);
+        let adjusted_to = if from.0 == to.0 && from.1 < to.1 {
+            (to.0, to.1 - 1)
+        } else {
+            to
+        };
+        if let Some(folder) = self
+            .groups
+            .get_mut(adjusted_to.0)
+            .and_then(|g| g.tiles.get_mut(adjusted_to.1))
+            .and_then(|t| t.folder.as_mut())
+        {
+            folder.push(removed);
+            true
+        } else {
+            self.groups[from.0].tiles.insert(from.1, removed);
+            false
+        }
+    }
+
+    /// Remove a folder while keeping its apps pinned as ordinary tiles.
+    pub fn remove_folder(&mut self, at: TileRef) -> bool {
+        let Some(folder) = self
+            .groups
+            .get_mut(at.0)
+            .and_then(|g| g.tiles.get_mut(at.1))
+            .and_then(|t| t.folder.take())
+        else {
+            return false;
+        };
+        let tiles = &mut self.groups[at.0].tiles;
+        tiles.remove(at.1);
+        for (offset, tile) in folder.into_iter().enumerate() {
+            tiles.insert(at.1 + offset, tile);
+        }
+        true
     }
 
     pub fn resize(&mut self, (g, i): TileRef, size: TileSize) {
@@ -638,8 +778,8 @@ impl Config {
         self.groups[target].tiles.extend(removed.tiles);
     }
 
-    /// Tiles in `group` whose app is installed, with their config index. An
-    /// uninstalled app's tile stays in the config and returns if it does.
+    /// Tiles in `group` whose app is installed, plus folders. An uninstalled
+    /// app's tile stays in the config and returns if it does.
     pub fn visible_tiles<'a>(
         &'a self,
         group: usize,
@@ -651,7 +791,9 @@ impl Config {
                 g.tiles
                     .iter()
                     .enumerate()
-                    .filter(|(_, t)| installed.contains(t.app.as_str()))
+                    .filter(|(_, t)| {
+                        t.is_folder() || t.app_id().is_some_and(|app| installed.contains(app))
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -716,6 +858,12 @@ mod tests {
         assert_eq!(
             back.groups[0].tiles[0].image.as_deref(),
             Some("/tmp/pic.png")
+        );
+        c.set_tile_color((0, 0), Some(THEME_TILE_COLOR.into()));
+        let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(
+            back.groups[0].tiles[0].color.as_deref(),
+            Some(THEME_TILE_COLOR)
         );
         c.set_tile_color((0, 0), None);
         c.set_tile_image((0, 0), "   ");
@@ -796,7 +944,7 @@ mod tests {
     }
 
     fn ids(g: &Group) -> Vec<&str> {
-        g.tiles.iter().map(|t| t.app.as_str()).collect()
+        g.tiles.iter().filter_map(Tile::app_id).collect()
     }
 
     #[test]
@@ -921,7 +1069,7 @@ mod tests {
         let p = d.path().join("config.toml");
         std::fs::write(&p, "groups = 7").unwrap();
         let c = Config::load_from(&p, &installed(&["chromium"]), None);
-        assert_eq!(c.groups[0].tiles[0].app, "chromium");
+        assert_eq!(c.groups[0].tiles[0].app_id(), Some("chromium"));
         assert_eq!(
             std::fs::read_to_string(p.with_extension("toml.bak")).unwrap(),
             "groups = 7"
@@ -942,9 +1090,129 @@ mod tests {
         assert_eq!(c.groups[0].tiles[1].size, TileSize::Small);
         let g = c.add_group("Tools".into());
         c.move_tile((0, 0), g, 0);
-        assert_eq!(c.groups[1].tiles[0].app, "a");
+        assert_eq!(c.groups[1].tiles[0].app_id(), Some("a"));
         c.unpin("b");
         assert!(!c.is_pinned("b"));
+    }
+
+    #[test]
+    fn folder_tiles_round_trip_and_keep_legacy_app_tiles() {
+        let old: Config =
+            toml::from_str("[[group]]\nname = \"Pinned\"\n[[group.tiles]]\napp = \"chromium\"\n")
+                .unwrap();
+        assert_eq!(old.groups[0].tiles[0].app_id(), Some("chromium"));
+
+        let mut c = Config::default();
+        c.pin("chromium");
+        c.groups[0].tiles[0].label = Some("Web".into());
+        assert!(c.make_folder_with_tile((0, 0), 0, "Browsers".into()));
+        let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        let folder = &back.groups[0].tiles[0];
+        assert_eq!(folder.label.as_deref(), Some("Browsers"));
+        assert_eq!(
+            folder
+                .folder_tiles()
+                .unwrap()
+                .iter()
+                .filter_map(Tile::app_id)
+                .collect::<Vec<_>>(),
+            ["chromium"]
+        );
+        assert_eq!(
+            folder.folder_tiles().unwrap()[0].label.as_deref(),
+            Some("Web")
+        );
+        assert!(back.is_pinned("chromium"));
+    }
+
+    #[test]
+    fn moving_an_app_into_a_folder_and_removing_the_folder_keeps_it_pinned() {
+        let mut c = Config::default();
+        c.pin("chromium");
+        c.pin("firefox");
+        c.groups[0].tiles[0].label = Some("Web".into());
+        let folder = c.add_folder(0, "Browsers".into()).unwrap();
+
+        assert!(c.move_into_folder((0, 0), folder));
+        assert_eq!(
+            c.groups[0].tiles[1]
+                .folder_tiles()
+                .unwrap()
+                .iter()
+                .filter_map(Tile::app_id)
+                .collect::<Vec<_>>(),
+            ["chromium"]
+        );
+        assert_eq!(
+            c.groups[0].tiles[1].folder_tiles().unwrap()[0]
+                .label
+                .as_deref(),
+            Some("Web")
+        );
+        assert_eq!(ids(&c.groups[0]), ["firefox"]);
+        assert!(c.is_pinned("chromium"));
+        assert!(!c.move_into_folder((0, 1), (0, 1)));
+
+        assert!(c.remove_folder((0, 1)));
+        assert_eq!(ids(&c.groups[0]), ["firefox", "chromium"]);
+        assert_eq!(c.groups[0].tiles[1].label.as_deref(), Some("Web"));
+    }
+
+    #[test]
+    fn unpinning_a_folder_app_removes_only_that_member() {
+        let mut c = Config::default();
+        c.pin("chromium");
+        c.pin("firefox");
+        let folder = c.add_folder(0, "Browsers".into()).unwrap();
+        assert!(c.move_into_folder((0, 0), folder));
+        assert!(c.move_into_folder((0, 0), (0, 1)));
+
+        c.unpin("chromium");
+
+        let children = c.groups[0].tiles[0].folder_tiles().unwrap();
+        assert_eq!(
+            children.iter().filter_map(Tile::app_id).collect::<Vec<_>>(),
+            ["firefox"]
+        );
+        assert!(!c.is_pinned("chromium"));
+        assert!(c.is_pinned("firefox"));
+    }
+
+    #[test]
+    fn a_new_folder_is_added_to_the_group_that_was_clicked() {
+        let mut c = Config::default();
+        c.add_group("Source".into());
+        c.add_group("Target".into());
+        c.pin("chromium");
+
+        assert!(c.make_folder_with_tile((0, 0), 1, "Browsers".into()));
+        assert!(c.groups[0].tiles.is_empty());
+        let folder = &c.groups[1].tiles[0];
+        assert_eq!(folder.label.as_deref(), Some("Browsers"));
+        assert_eq!(
+            folder
+                .folder_tiles()
+                .unwrap()
+                .iter()
+                .filter_map(Tile::app_id)
+                .collect::<Vec<_>>(),
+            ["chromium"]
+        );
+
+        let empty = c.add_folder(0, "Tools".into()).unwrap();
+        assert_eq!(empty, (0, 0));
+        assert!(c.groups[0].tiles[0].is_folder());
+    }
+
+    #[test]
+    fn folders_are_visible_even_when_empty_or_all_members_are_uninstalled() {
+        let mut c = Config::default();
+        c.add_group("Pinned".into());
+        let at = c.add_folder(0, "Tools".into()).unwrap();
+        let none_installed = HashSet::new();
+        assert_eq!(c.visible_tiles(at.0, &none_installed).len(), 1);
+        c.groups[at.0].tiles[at.1].folder = Some(vec![Tile::medium("missing")]);
+        assert_eq!(c.visible_tiles(at.0, &none_installed).len(), 1);
     }
 
     #[test]
@@ -989,7 +1257,7 @@ mod tests {
         let vis: Vec<_> = c
             .visible_tiles(0, &inst)
             .into_iter()
-            .map(|(i, t)| (i, t.app.clone()))
+            .filter_map(|(i, t)| t.app_id().map(|app| (i, app.to_owned())))
             .collect();
         assert_eq!(vis, [(1, "here".to_string())]);
         assert!(c.is_pinned("gone"));

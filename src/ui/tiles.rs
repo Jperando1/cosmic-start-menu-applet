@@ -10,13 +10,14 @@ use cosmic::desktop::IconSourceExt;
 use cosmic::iced::widget::{pin, stack};
 use cosmic::iced::{Alignment, Length, Point};
 use cosmic::widget::{
-    button, column, container, icon, mouse_area, popover, row, scrollable, text, text_input, Space,
+    button, column, container, divider, icon, mouse_area, popover, row, scrollable, text,
+    text_input, Space,
 };
 use cosmic::Element;
 
 use crate::app::{Message, Target, TileField};
 use crate::apps::App;
-use crate::config::{Config, RightSide, TileFinish, TileRef, TileSize};
+use crate::config::{Config, RightSide, Tile, TileFinish, TileRef, TileSize, THEME_TILE_COLOR};
 use crate::fl;
 use crate::tile_layout;
 use crate::ui::{
@@ -82,6 +83,8 @@ struct TileArgs<'a> {
     finish: TileFinish,
     /// The tile's own fill, already parsed, over the finish.
     color: Option<cosmic::iced::Color>,
+    /// Whether the tile uses the theme-adaptive neutral fill.
+    theme_color: bool,
     /// A picture behind the tile, when its file exists.
     image: Option<&'a str>,
     /// The icon's brand colour, for an auto fill when enabled and the tile
@@ -114,6 +117,20 @@ struct TileArgs<'a> {
     renaming: Option<(TileField, &'a str)>,
     /// Whether the keyboard highlight is on this tile.
     focus: bool,
+}
+
+struct FolderArgs<'a> {
+    at: TileRef,
+    name: &'a str,
+    size: TileSize,
+    dims: (f32, f32),
+    finish: TileFinish,
+    edit: Edit,
+    renaming: Option<(TileField, &'a str)>,
+    focus: bool,
+    open: bool,
+    folder_tiles: &'a [Tile],
+    apps: &'a [App],
 }
 
 /// Whether a tile with the given state draws its app icon over its background.
@@ -160,6 +177,7 @@ fn tile<'a>(args: TileArgs<'a>) -> Element<'a, Message> {
         dims: (w, h),
         finish,
         color,
+        theme_color,
         image,
         brand,
         radius,
@@ -227,6 +245,7 @@ fn tile<'a>(args: TileArgs<'a>) -> Element<'a, Message> {
                 )
                 .padding([0, TILE_INSET, TILE_INSET, TILE_INSET])
                 .width(Length::Fill)
+                .center_x(Length::Fill)
                 .into(),
             ])
             .align_x(Alignment::Start)
@@ -234,7 +253,12 @@ fn tile<'a>(args: TileArgs<'a>) -> Element<'a, Message> {
             TileSize::Medium | TileSize::Wide => container(glyph).center(Length::Fill).into(),
         }
     };
-    let fill = tile_fill(image.is_some(), color.is_some(), brand.is_some(), from_icon);
+    let fill = tile_fill(
+        image.is_some(),
+        color.is_some() || theme_color,
+        brand.is_some(),
+        from_icon,
+    );
     let class = if edit.picked == Some(at) || focus {
         // The same accent tint a highlighted list row wears, so one
         // highlight reads the same wherever it is.
@@ -245,6 +269,7 @@ fn tile<'a>(args: TileArgs<'a>) -> Element<'a, Message> {
     } else {
         match fill {
             Fill::Image => image_tile_class(),
+            Fill::Explicit if theme_color => tile_button_class(TileFinish::Solid),
             Fill::Explicit => colored_tile_class(color.unwrap()),
             Fill::Auto => colored_tile_class(brand.unwrap()),
             Fill::Finish => tile_button_class(finish),
@@ -299,12 +324,199 @@ fn tile<'a>(args: TileArgs<'a>) -> Element<'a, Message> {
         }
         None => button.into(),
     };
-    if edit.on {
-        return button;
-    }
     mouse_area(button)
         .on_right_press(Message::OpenContext(Target::Tile(at)))
         .into()
+}
+
+fn folder_popup<'a>(name: &'a str, tiles: &'a [Tile], apps: &'a [App]) -> Element<'a, Message> {
+    const COLUMNS: usize = 3;
+    const CELL_HEIGHT: f32 = 76.0;
+    const GAP: f32 = 4.0;
+
+    let entries: Vec<(&App, &str)> = tiles
+        .iter()
+        .filter_map(|tile| {
+            tile.app_id()
+                .and_then(|id| apps.iter().find(|app| app.id == id))
+                .map(|app| (app, tile.label.as_deref().unwrap_or(&app.name)))
+        })
+        .collect();
+    let contents: Element<'a, Message> = if entries.is_empty() {
+        text::caption(fl!("folder-empty")).into()
+    } else {
+        let mut grid = column::with_capacity(entries.len().div_ceil(COLUMNS)).spacing(GAP);
+        for chunk in entries.chunks(COLUMNS) {
+            let mut cells = row::with_capacity(COLUMNS).spacing(GAP);
+            for &(app, label) in chunk {
+                cells = cells.push(
+                    button::custom(
+                        column::with_children(vec![
+                            icon(app.icon.as_cosmic_icon()).size(36).into(),
+                            text::caption(label)
+                                .wrapping(cosmic::iced::widget::text::Wrapping::None)
+                                .into(),
+                        ])
+                        .spacing(3)
+                        .width(Length::Fill)
+                        .align_x(Alignment::Center),
+                    )
+                    .class(quiet_button())
+                    .padding([6, 2])
+                    .width(Length::Fill)
+                    .height(Length::Fixed(CELL_HEIGHT))
+                    .on_press(Message::LaunchId(app.id.clone())),
+                );
+            }
+            for _ in chunk.len()..COLUMNS {
+                cells = cells.push(
+                    Space::new()
+                        .width(Length::Fill)
+                        .height(Length::Fixed(CELL_HEIGHT)),
+                );
+            }
+            grid = grid.push(cells);
+        }
+        let visible_height = CELL_HEIGHT * 3.0 + GAP * 2.0;
+        thin_scroll(scrollable(container(grid).width(Length::Fill)))
+            .height(Length::Fixed(visible_height))
+            .into()
+    };
+    container(
+        column::with_capacity(3)
+            .spacing(6)
+            .push(
+                container(text::title4(name))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .push(divider::horizontal::default())
+            .push(contents),
+    )
+    .padding(8)
+    .width(Length::Fixed(250.0))
+    .class(menu_card())
+    .into()
+}
+
+fn folder_icon_grid<'a>(
+    tiles: &'a [Tile],
+    apps: &'a [App],
+    dims: (f32, f32),
+    empty_icon_size: u16,
+) -> Element<'a, Message> {
+    let preview_apps = tiles
+        .iter()
+        .filter_map(|tile| {
+            tile.app_id()
+                .and_then(|id| apps.iter().find(|app| app.id == id))
+        })
+        .take(4)
+        .collect::<Vec<_>>();
+    if preview_apps.is_empty() {
+        return icon::from_name("folder-symbolic")
+            .size(empty_icon_size)
+            .into();
+    }
+
+    let (w, h) = dims;
+    let spacing = (w.min(h) * 0.06).round().max(2.0);
+    let edge_margin = spacing * 2.0;
+    let icon_gap = spacing / 6.0;
+    let grid_width = w - edge_margin * 2.0;
+    let grid_height = h - edge_margin * 2.0;
+    let cell_width = (grid_width - icon_gap) / 2.0;
+    let cell_height = (grid_height - icon_gap) / 2.0;
+    let icon_size = cell_width.min(cell_height).floor() as u16;
+    let cell = |index: usize| -> Element<'a, Message> {
+        let glyph: Element<'a, Message> = match preview_apps.get(index) {
+            Some(app) => icon(app.icon.as_cosmic_icon()).size(icon_size).into(),
+            None => Space::new()
+                .width(Length::Fixed(f32::from(icon_size)))
+                .height(Length::Fixed(f32::from(icon_size)))
+                .into(),
+        };
+        container(glyph)
+            .width(Length::Fixed(cell_width))
+            .height(Length::Fixed(cell_height))
+            .center(Length::Fill)
+            .into()
+    };
+    column::with_children(vec![
+        row::with_children(vec![cell(0), cell(1)])
+            .spacing(icon_gap)
+            .into(),
+        row::with_children(vec![cell(2), cell(3)])
+            .spacing(icon_gap)
+            .into(),
+    ])
+    .spacing(icon_gap)
+    .into()
+}
+
+fn folder_tile<'a>(args: FolderArgs<'a>) -> Element<'a, Message> {
+    let FolderArgs {
+        at,
+        name,
+        size,
+        dims: (w, h),
+        finish,
+        edit,
+        renaming,
+        focus,
+        open,
+        folder_tiles,
+        apps,
+    } = args;
+    if let Some((TileField::Label, draft)) = renaming {
+        let input = text_input::text_input(fl!("tile-name"), draft)
+            .id(rename_input_id())
+            .on_input(Message::RenameText)
+            .on_submit(|_| Message::RenameDone);
+        return container(input)
+            .width(Length::Fixed(w))
+            .height(Length::Fixed(h))
+            .into();
+    }
+    let empty_icon_size = match size {
+        TileSize::Small => ICON_SMALL,
+        TileSize::Medium | TileSize::Wide => ICON_LARGE,
+    };
+    let preview = folder_icon_grid(folder_tiles, apps, (w, h), empty_icon_size);
+    let content = container(preview)
+        .width(Length::Fixed(w))
+        .height(Length::Fixed(h))
+        .center(Length::Fill);
+    let class = if edit.picked == Some(at) || focus {
+        selected_button()
+    } else if edit.on {
+        tile_button_class(TileFinish::Outline)
+    } else {
+        tile_button_class(finish)
+    };
+    let button = button::custom(
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true),
+    )
+    .class(class)
+    .padding(0)
+    .width(Length::Fixed(w))
+    .height(Length::Fixed(h))
+    .on_press(if edit.on {
+        Message::TileClicked(at)
+    } else {
+        Message::ToggleTileFolder(at)
+    });
+    let trigger = mouse_area(button).on_right_press(Message::OpenContext(Target::Tile(at)));
+    let mut popup = popover(trigger)
+        .position(cosmic::widget::popover::Position::Bottom)
+        .on_close(Message::CloseTileFolder);
+    if open && !edit.on {
+        popup = popup.popup(folder_popup(name, folder_tiles, apps));
+    }
+    popup.into()
 }
 
 fn heading<'a>(g: usize, name: &'a str, spacing: Spacing, edit: Edit) -> Element<'a, Message> {
@@ -361,6 +573,8 @@ pub struct RightView<'a> {
     pub favs: &'a [String],
     pub recent: &'a [String],
     pub menu_open: bool,
+    pub open_tile_folder: Option<TileRef>,
+    pub context_open: bool,
     /// A tile field mid-edit, with the text as typed so far.
     pub renaming: Option<&'a (TileRef, TileField, String)>,
     /// The tile the keyboard highlight is on, if it is in this column.
@@ -376,6 +590,7 @@ pub struct RightView<'a> {
 fn side_key(side: RightSide) -> &'static str {
     match side {
         RightSide::Tiles => "right-tiles",
+        RightSide::Favourites if crate::i18n::is_us_english() => "right-favorites",
         RightSide::Favourites => "right-favourites",
         RightSide::Recent => "right-recent",
     }
@@ -448,6 +663,7 @@ fn app_grid<'a>(ids: &[String], apps: &'a [App], note: String) -> Element<'a, Me
                         .into(),
                 ])
                 .spacing(6)
+                .width(Length::Fill)
                 .align_x(Alignment::Center),
             )
             .class(quiet_button())
@@ -509,6 +725,8 @@ pub fn view<'a>(
         favs,
         recent,
         menu_open,
+        open_tile_folder,
+        context_open,
         renaming,
         focus,
         radius,
@@ -544,18 +762,42 @@ pub fn view<'a>(
         let packed = tile_layout::pack(&sizes, cells);
         let mut layer: Vec<Element<'a, Message>> = Vec::with_capacity(visible.len());
         for ((ti, t), p) in visible.iter().zip(packed.tiles.iter()) {
-            let Some(app) = apps.iter().find(|a| a.id == t.app) else {
-                continue;
-            };
-            let name = t.label.as_deref().unwrap_or(&app.name);
             let draft = renaming
                 .filter(|(rat, _, _)| *rat == (g, *ti))
                 .map(|(_, field, s)| (*field, s.as_str()));
+            let at_ref = (g, *ti);
             let at = (
                 f32::from(p.col) * (CELL + gap),
                 f32::from(p.row) * (CELL + gap),
             );
             let dims = (span(p.cols, gap), span(p.rows, gap));
+            if let Some(folder_tiles) = t.folder_tiles() {
+                let name = t.label.as_deref().unwrap_or("Folder");
+                let tile_el = mouse_area(folder_tile(FolderArgs {
+                    at: at_ref,
+                    name,
+                    size: t.size,
+                    dims,
+                    finish: config.finish,
+                    edit,
+                    renaming: draft,
+                    focus: focus == Some(at_ref),
+                    open: open_tile_folder == Some(at_ref),
+                    folder_tiles,
+                    apps,
+                }))
+                .on_enter(Message::TileHover(Some(at_ref)))
+                .on_exit(Message::TileHover(None));
+                layer.push(pin(tile_el).x(at.0).y(at.1).into());
+                continue;
+            }
+            let Some(app_id) = t.app_id() else {
+                continue;
+            };
+            let Some(app) = apps.iter().find(|a| a.id == app_id) else {
+                continue;
+            };
+            let name = t.label.as_deref().unwrap_or(&app.name);
             // Only a picture that is actually there: a moved or deleted
             // file falls back to the finish rather than an empty tile.
             let picture = t
@@ -583,7 +825,6 @@ pub fn view<'a>(
                 .as_ref()
                 .map(|_| elapsed_for((g, *ti), t.motion))
                 .unwrap_or_default();
-            let at_ref = (g, *ti);
             let tile_el = mouse_area(tile(TileArgs {
                 at: at_ref,
                 app,
@@ -591,7 +832,12 @@ pub fn view<'a>(
                 size: t.size,
                 dims,
                 finish: config.finish,
-                color: t.color.as_deref().and_then(parse_hex),
+                color: t
+                    .color
+                    .as_deref()
+                    .filter(|color| *color != THEME_TILE_COLOR)
+                    .and_then(parse_hex),
+                theme_color: t.color.as_deref() == Some(THEME_TILE_COLOR),
                 image: picture,
                 brand: config
                     .tile_colors_from_icon
@@ -619,14 +865,37 @@ pub fn view<'a>(
         }
         groups = groups.push(heading(g, &group.name, spacing, edit));
         if visible.is_empty() {
-            groups = groups.push(text::caption(fl!("empty-group")));
+            let placeholder: Element<'a, Message> = if edit.on {
+                let empty = container(text::caption(fl!("empty-group")))
+                    .width(Length::Fixed(grid_width(spacing, cells)))
+                    .height(Length::Fixed(span(2, gap)))
+                    .center_y(Length::Fill);
+                let mut area = mouse_area(empty)
+                    .on_right_press(Message::OpenContext(Target::TileBackground(g)));
+                if context_open {
+                    area = area.on_press(Message::CloseContext);
+                }
+                area.into()
+            } else {
+                text::caption(fl!("empty-group")).into()
+            };
+            groups = groups.push(placeholder);
             continue;
         }
-        groups = groups.push(
-            container(stack(layer))
-                .width(Length::Fixed(grid_width(spacing, cells)))
-                .height(Length::Fixed(span(packed.rows.max(1), gap))),
-        );
+        let grid = container(stack(layer))
+            .width(Length::Fixed(grid_width(spacing, cells)))
+            .height(Length::Fixed(span(packed.rows.max(1), gap)));
+        let grid: Element<'a, Message> = if edit.on {
+            let mut area =
+                mouse_area(grid).on_right_press(Message::OpenContext(Target::TileBackground(g)));
+            if context_open {
+                area = area.on_press(Message::CloseContext);
+            }
+            area.into()
+        } else {
+            grid.into()
+        };
+        groups = groups.push(grid);
     }
     if edit.on {
         let (label, msg) = if edit.picked.is_some() {
@@ -665,6 +934,13 @@ pub fn view<'a>(
     .padding([4, 10])
     .on_press(Message::ToggleEdit);
 
+    let tiles = tile_scroll(groups);
+    let tiles = if context_open {
+        mouse_area(tiles).on_press(Message::CloseContext).into()
+    } else {
+        tiles
+    };
+
     column::with_children(vec![
         row::with_children(vec![
             side_switch(config.right_side, menu_open),
@@ -672,7 +948,7 @@ pub fn view<'a>(
             toggle.into(),
         ])
         .into(),
-        tile_scroll(groups),
+        tiles,
     ])
     .width(width)
     .into()

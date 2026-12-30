@@ -129,10 +129,6 @@ const EDGE: i32 = 8;
 pub fn card_style(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
     let cosmic = theme.cosmic();
     let background = cosmic.background(theme.transparent);
-    // A light hairline rather than the divider grey: it catches the top and
-    // left edges and makes the card sit *in* the desktop, not on it.
-    let mut edge: cosmic::iced::Color = background.divider.into();
-    edge.a *= 0.9;
     cosmic::widget::container::Style {
         text_color: Some(background.on.into()),
         icon_color: Some(background.on.into()),
@@ -140,13 +136,9 @@ pub fn card_style(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
         border: cosmic::iced::Border {
             radius: cosmic.corner_radii.radius_m.into(),
             width: 1.0,
-            color: edge,
+            color: background.divider.into(),
         },
-        shadow: cosmic::iced::Shadow {
-            color: cosmic::iced::Color::from_rgba(0.0, 0.0, 0.0, 0.30),
-            offset: cosmic::iced::Vector::new(0.0, 12.0),
-            blur_radius: 32.0,
-        },
+        shadow: cosmic::iced::Shadow::default(),
         ..Default::default()
     }
 }

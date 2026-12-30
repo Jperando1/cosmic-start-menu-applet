@@ -79,9 +79,6 @@ pub fn frame(
 /// Whether the animation is still moving: the renderer only asks for frame
 /// updates while this is true. A finished `Once`, an idle `OnHighlight` and a
 /// still picture all return false and let the subscription sleep.
-#[allow(dead_code)] // public helper with its own tests; the subscription
-                    // currently ticks unconditionally while the popup is up,
-                    // relying on iced's view diff to drop idle redraws.
 pub fn is_animating(
     motion: Motion,
     ctx: Context,

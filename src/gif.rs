@@ -12,7 +12,6 @@
 //! PNG neighbour's would be. If the file is missing or malformed, the loader
 //! returns `None` and the caller falls back; the UI never panics on a tile.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -28,6 +27,12 @@ pub struct Animation {
     pub delays: Vec<Duration>,
 }
 
+#[derive(Clone)]
+pub struct AnimationTiming {
+    pub frames: usize,
+    pub delays: Vec<Duration>,
+}
+
 /// Whether the bytes at the start of `data` are a GIF — magic alone, so a
 /// `.jpg` saved from an animated GIF still animates and a `.gif` of a single
 /// still still-frames correctly.
@@ -38,15 +43,32 @@ pub fn is_gif(data: &[u8]) -> bool {
 /// Whether the file at `path` begins with a GIF magic, reading only its first
 /// six bytes.
 ///
-/// The render path sniffs every tile on every frame, so a full read — a video,
-/// a 200 MB photo set as a tile picture — to test six bytes is not acceptable.
+/// A bounded cache avoids reopening each tile picture on every animation
+/// frame while file metadata keeps replacements at the same path detectable.
 pub fn is_gif_file(path: &str) -> bool {
     use std::io::Read;
+    let Some(key) = FileKey::read(path) else {
+        return false;
+    };
+    if let Ok(mut guard) = FILE_CACHE.lock() {
+        if let Some(is_gif) = guard
+            .get_or_insert_with(|| crate::cache::ByteLruCache::new(256 * 1024, 1024))
+            .get(&key)
+        {
+            return is_gif;
+        }
+    }
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
     let mut head = [0u8; 6];
-    file.read_exact(&mut head).is_ok() && is_gif(&head)
+    let is_gif = file.read_exact(&mut head).is_ok() && is_gif(&head);
+    if let Ok(mut guard) = FILE_CACHE.lock() {
+        guard
+            .get_or_insert_with(|| crate::cache::ByteLruCache::new(256 * 1024, 1024))
+            .insert(key, is_gif, path.len());
+    }
+    is_gif
 }
 
 /// Whether the file at `path` is an animated GIF with more than one frame.
@@ -70,9 +92,30 @@ struct Key {
     radius: u32,
 }
 
-type Cache = HashMap<Key, Option<std::sync::Arc<Animation>>>;
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FileKey {
+    path: String,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileKey {
+    fn read(path: &str) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        metadata.is_file().then(|| Self {
+            path: path.to_owned(),
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+type Cache = crate::cache::ByteLruCache<Key, Option<std::sync::Arc<Animation>>>;
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+static FILE_CACHE: Mutex<Option<crate::cache::ByteLruCache<FileKey, bool>>> = Mutex::new(None);
+static TIMING_CACHE: Mutex<Option<crate::cache::ByteLruCache<String, Option<AnimationTiming>>>> =
+    Mutex::new(None);
 
 /// The animation for `path`, decoded to `w`x`h` and masked to `radius`, or
 /// `None` for a malformed or missing file (so the caller falls back to the
@@ -89,17 +132,58 @@ pub fn load(path: &str, w: u32, h: u32, radius: f32) -> Option<std::sync::Arc<An
         radius: radius.round().max(0.0) as u32,
     };
     if let Ok(mut guard) = CACHE.lock() {
-        if let Some(hit) = guard.get_or_insert_with(HashMap::new).get(&key) {
-            return hit.clone();
+        if let Some(hit) = guard
+            .get_or_insert_with(|| Cache::new(128 * 1024 * 1024, 256))
+            .get(&key)
+        {
+            return hit;
         }
     }
     let built = decode(&key).map(std::sync::Arc::new);
+    remember_timing(path, built.as_deref());
+    let bytes = built
+        .as_ref()
+        .map(|animation| {
+            (key.w as usize)
+                .saturating_mul(key.h as usize)
+                .saturating_mul(4)
+                .saturating_mul(animation.frames.len())
+        })
+        .unwrap_or_default();
     if let Ok(mut guard) = CACHE.lock() {
         guard
-            .get_or_insert_with(HashMap::new)
-            .insert(key, built.clone());
+            .get_or_insert_with(|| Cache::new(128 * 1024 * 1024, 256))
+            .insert(key, built.clone(), bytes);
     }
     built
+}
+
+fn remember_timing(path: &str, animation: Option<&Animation>) {
+    let timing = animation.map(|animation| AnimationTiming {
+        frames: animation.frames.len(),
+        delays: animation.delays.clone(),
+    });
+    let bytes = path.len()
+        + timing.as_ref().map_or(0, |timing| {
+            timing.delays.len() * std::mem::size_of::<Duration>()
+        });
+    if let Ok(mut guard) = TIMING_CACHE.lock() {
+        guard
+            .get_or_insert_with(|| crate::cache::ByteLruCache::new(1024 * 1024, 2048))
+            .insert(path.to_owned(), timing, bytes);
+    }
+}
+
+/// The cached frame count and delays for this file, retained independently
+/// of pixel eviction so the animation subscription can stay accurate.
+pub fn cached_timing(path: &str) -> Option<AnimationTiming> {
+    if let Ok(mut guard) = TIMING_CACHE.lock() {
+        return guard
+            .get_or_insert_with(|| crate::cache::ByteLruCache::new(1024 * 1024, 2048))
+            .get(&path.to_owned())
+            .flatten();
+    }
+    None
 }
 
 /// The most frames a tile animation is decoded to. A tile picture is a file
@@ -213,6 +297,7 @@ mod tests {
         // Second call reuses the Arc rather than re-decoding.
         let b = load(&path, 16, 16, 4.0).unwrap();
         assert!(std::sync::Arc::ptr_eq(&a, &b));
+        assert_eq!(cached_timing(&path).map(|timing| timing.frames), Some(2));
         assert!(is_animated(&path));
 
         let _ = std::fs::remove_file(&tmp);
@@ -224,6 +309,7 @@ mod tests {
         std::fs::write(&tmp, b"\x89PNG\r\n\x1a\n").unwrap();
         let path = tmp.to_string_lossy().into_owned();
         assert!(load(&path, 16, 16, 0.0).is_none());
+        assert!(cached_timing(&path).is_none());
         assert!(!is_animated(&path));
         let _ = std::fs::remove_file(&tmp);
     }
@@ -241,6 +327,19 @@ mod tests {
         assert!(!is_gif_file("/does/not/exist.gif"));
         let _ = std::fs::remove_file(&gif);
         let _ = std::fs::remove_file(&png);
+    }
+
+    #[test]
+    fn file_sniff_cache_notices_a_replacement_at_the_same_path() {
+        let path =
+            std::env::temp_dir().join(format!("start-menu-replaced-{}.img", std::process::id()));
+        std::fs::write(&path, b"\x89PNG").unwrap();
+        assert!(!is_gif_file(&path.to_string_lossy()));
+
+        std::fs::write(&path, two_frame_gif()).unwrap();
+        assert!(is_gif_file(&path.to_string_lossy()));
+
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

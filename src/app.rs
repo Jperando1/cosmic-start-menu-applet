@@ -154,10 +154,10 @@ const REOPEN_GUARD: std::time::Duration = std::time::Duration::from_millis(600);
 /// frame — the fill over an unblurred square read as a square corner sitting
 /// in each rounded one.
 ///
-/// So the corners are stepped instead: a stack of thin bands, each only as
-/// wide as the arc allows at its outermost row, which keeps every rectangle
-/// strictly inside the curve. The seam then follows the corner and the
-/// widest step it can be wrong by is one band.
+/// So the corners are stepped instead: a stack of thin bands following the
+/// arc. Each band includes the renderer's half-pixel antialias fringe, so the
+/// blur covers partially painted edge pixels as well as pixels inside the
+/// curve.
 fn blur_region(width: f32, height: f32, radius: f32) -> Vec<cosmic::iced::Rectangle> {
     use cosmic::iced::Rectangle;
 
@@ -174,19 +174,16 @@ fn blur_region(width: f32, height: f32, radius: f32) -> Vec<cosmic::iced::Rectan
         }
     }
 
-    // Whole pixels throughout. libcosmic's `apply_blur` sends x, y, width and
-    // height through `.round()` each on its own, so a band that starts on a
-    // fraction and has a fractional height rounds away from its neighbour:
-    // at radius 16 the twelve 1.33 px bands left rows 2, 6, 10 and 14 of
-    // every corner uncovered — hairlines up to 15 px wide, inside the curve,
-    // with sharp background showing through the frost. Snapping the band
-    // *edges* first and deriving each height from them means rounding has
-    // nothing left to move.
+    // Whole pixels throughout. libcosmic rounds each rectangle component
+    // independently, so integer band edges keep neighbouring regions joined.
     //
     // The surface is `width as u32` wide, so the frame is the floor.
     let w = width.floor().max(0.0);
     let h = height.floor().max(0.0);
     let r = radius.clamp(0.0, w.min(h) / 2.0);
+    // The card's rounded edge is antialiased over half a pixel. Blur regions
+    // are integer-coordinate regions, so include that fringe in each band.
+    let blur_radius = r + 0.5;
     // The corner squares in whole pixels. Past `r` the edge is straight, so
     // the extra fraction of a pixel is ordinary frame.
     let corner = r.ceil().min((w.min(h) / 2.0).floor());
@@ -198,25 +195,22 @@ fn blur_region(width: f32, height: f32, radius: f32) -> Vec<cosmic::iced::Rectan
     push(&mut out, 0.0, corner, corner, h - 2.0 * corner);
     push(&mut out, w - corner, corner, corner, h - 2.0 * corner);
 
-    // One band per pixel of radius, up to a dozen: past that the steps are
-    // smaller than the blur's own softness and only cost rectangles.
-    let steps = (corner as usize).clamp(1, 12);
+    // One band per logical pixel row follows the corner arc without coarse steps.
+    let steps = corner as usize;
     for i in 0..steps {
         let y0 = (corner * i as f32 / steps as f32).floor();
         let y1 = (corner * (i + 1) as f32 / steps as f32).floor();
         if y1 <= y0 {
             continue;
         }
-        // Measured at the band's outermost row, where the arc bites deepest,
-        // and the left edge rounded *inward*, so the band can never poke out
-        // past the curve.
-        let inset = if y0 >= r {
-            0.0
+        // Use the outermost pixel's centre and include the antialias fringe.
+        let dy = r - (y0 + 0.5);
+        let left = if dy.abs() > r {
+            corner
         } else {
-            let dy = r - y0;
-            r - (r * r - dy * dy).max(0.0).sqrt()
+            let half_width = (blur_radius * blur_radius - dy * dy).max(0.0).sqrt();
+            (r - half_width - 0.5).ceil().clamp(0.0, corner)
         };
-        let left = inset.ceil();
         let band = corner - left;
         for x in [left, w - corner] {
             for y in [y0, h - y1] {
@@ -372,16 +366,20 @@ pub struct App {
     closed_by_focus: Option<std::time::Instant>,
     config: Config,
     apps: Vec<AppEntry>,
+    installed_ids: std::collections::HashSet<String>,
     usage_top: Vec<String>,
     power_open: bool,
     error: Option<String>,
     query: String,
+    /// Ranked app indices, refreshed only when the query or app list changes.
+    search_hits: Vec<usize>,
     /// Keyboard selection among search results.
     selected: usize,
     search_id: cosmic::widget::Id,
     /// Last pointer position over the popup, where a right-click menu opens.
     pointer: Point,
     context: Option<Context>,
+    open_tile_folder: Option<TileRef>,
     edit: ui::tiles::Edit,
     letter_grid: bool,
     list_id: cosmic::widget::Id,
@@ -408,6 +406,8 @@ pub struct App {
     renaming: Option<(TileRef, TileField, String)>,
     /// The launcher's results for the current query, beyond apps.
     found: Vec<crate::launcher::Item>,
+    /// A first tick after opening or changing pictures primes the GIF cache.
+    anim_probe: bool,
     /// The one keyboard highlight, in one of the three zones. `None` means
     /// the search box has the keyboard, which is how the menu opens.
     nav: Option<keynav::Spot>,
@@ -499,6 +499,8 @@ pub enum Target {
     App(usize),
     /// A tile, by its place in the config.
     Tile(TileRef),
+    /// Empty space in the tile grid.
+    TileBackground(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -600,6 +602,10 @@ pub enum Message {
     Pointer(Point),
     OpenContext(Target),
     CloseContext,
+    /// Consume a click on empty context-menu space without dismissing it.
+    ContextMenuPress,
+    ToggleTileFolder(TileRef),
+    CloseTileFolder,
     Pin(String),
     Unpin(String),
     Resize(TileRef, TileSize),
@@ -623,6 +629,8 @@ pub enum Message {
     DropEnd(usize),
     DropNew,
     AddGroup,
+    AddTileFolder(usize),
+    RemoveTileFolder(TileRef),
     RenameGroup(usize, String),
     RemoveGroup(usize),
     /// One of the rail's default-app shortcuts.
@@ -700,7 +708,7 @@ fn load(generation: u64) -> Loaded {
         let tiled: std::collections::HashSet<String> = config
             .groups
             .iter()
-            .flat_map(|g| g.tiles.iter().map(|t| t.app.clone()))
+            .flat_map(|g| g.tiles.iter().filter_map(|t| t.app_id().map(str::to_owned)))
             .collect();
         for app in apps.iter_mut().filter(|a| tiled.contains(&a.id)) {
             app.brand = crate::brand::of_icon(&app.icon);
@@ -736,6 +744,7 @@ struct Layers {
     /// A keyboard highlight is on something.
     highlight: bool,
     context: bool,
+    tile_folder: bool,
     renaming: bool,
     power: bool,
     mode_menu: bool,
@@ -749,6 +758,7 @@ struct Layers {
 /// What one press of Escape does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Escape {
+    TileFolder,
     DropHighlight,
     Context,
     CancelRename,
@@ -766,7 +776,9 @@ enum Escape {
 /// highlight is the top rung: one press puts the keyboard back in the search
 /// box, which is where the menu started.
 fn escape_target(l: Layers) -> Escape {
-    if l.highlight {
+    if l.tile_folder {
+        Escape::TileFolder
+    } else if l.highlight {
         Escape::DropHighlight
     } else if l.context {
         Escape::Context
@@ -846,8 +858,11 @@ impl App {
         self.power_open = false;
         self.error = None;
         self.query.clear();
+        self.search_hits.clear();
         self.selected = 0;
+        self.anim_probe = true;
         self.context = None;
+        self.open_tile_folder = None;
         self.nav = None;
         // A reload held back while the menu was last open goes in now, before
         // the surface is asked for, so this open draws it from its first
@@ -884,6 +899,8 @@ impl App {
         // work, the menu is shown at once at rest, as it always was.
         let animated = !matches!(self.fader, FaderState::Unavailable);
         self.revealed = !animated;
+        self.anim_probe = true;
+        self.anim_start = (!animated).then(std::time::Instant::now);
         self.fade = None;
         let offset = if animated { crate::motion::SLIDE_PX } else { 0 };
         // One surface kind for both ways in. As a panel popup the menu could
@@ -940,7 +957,10 @@ impl App {
         self.folders = folders;
         self.loose = loose;
         self.apps = apps;
+        self.installed_ids = self.apps.iter().map(|app| app.id.clone()).collect();
+        self.refresh_search_hits();
         self.usage_top = most_used;
+        self.anim_probe = true;
         if with_config {
             self.config = config;
         }
@@ -1146,6 +1166,7 @@ impl App {
         tracing::debug!("menu shown without a fade");
         self.revealed = true;
         self.anim_start = Some(std::time::Instant::now());
+        self.anim_probe = true;
         self.fade = None;
         Task::batch([
             crate::shortcut::slide(id, self.config.menu_position, 0),
@@ -1261,7 +1282,9 @@ impl App {
     /// screen unless a newer edit has been made since.
     fn edit(&mut self, f: impl Fn(&mut Config) + Send + 'static) -> Task<Message> {
         f(&mut self.config);
+        self.anim_probe = true;
         self.context = None;
+        self.open_tile_folder = None;
         self.edit_gen = self.edit_gen.wrapping_add(1);
         let generation = self.edit_gen;
         let save = Task::perform(
@@ -1285,11 +1308,13 @@ impl App {
         self.renaming = None;
         self.power_open = false;
         self.context = None;
+        self.open_tile_folder = None;
         self.edit = ui::tiles::Edit::default();
         self.letter_grid = false;
         self.mode_menu = false;
         self.right_menu = false;
         self.query.clear();
+        self.search_hits.clear();
         self.selected = 0;
         self.found.clear();
         self.nav = None;
@@ -1503,6 +1528,63 @@ impl App {
         }
     }
 
+    fn refresh_search_hits(&mut self) {
+        self.search_hits = crate::search::rank(&self.apps, &self.query);
+    }
+
+    fn should_tick_animations(&self) -> bool {
+        if !self.revealed
+            || !self.query.trim().is_empty()
+            || self.config.right_side != RightSide::Tiles
+        {
+            return false;
+        }
+
+        let mut highlighted_tile = None;
+        let mut highlight_resolved = false;
+        let mut has_image = false;
+        for (group_index, group) in self.config.groups.iter().enumerate() {
+            for (tile_index, tile) in group.tiles.iter().enumerate() {
+                if tile.is_folder()
+                    || !tile
+                        .app_id()
+                        .is_some_and(|id| self.installed_ids.contains(id))
+                {
+                    continue;
+                }
+                let Some(path) = tile.image.as_deref() else {
+                    continue;
+                };
+                has_image = true;
+                if let Some(animation) = crate::gif::cached_timing(path) {
+                    let highlighted = if tile.motion == crate::tilemotion::Motion::OnHighlight {
+                        if !highlight_resolved {
+                            highlighted_tile = self.highlighted_tile();
+                            highlight_resolved = true;
+                        }
+                        highlighted_tile == Some((group_index, tile_index))
+                    } else {
+                        false
+                    };
+                    if crate::tilemotion::is_animating(
+                        tile.motion,
+                        crate::tilemotion::Context {
+                            menu_open: true,
+                            highlighted,
+                        },
+                        animation.frames,
+                        &animation.delays,
+                        self.tile_elapsed((group_index, tile_index), tile.motion),
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        self.anim_probe && has_image
+    }
+
     /// Take the keyboard off the search box. iced's focus operation unfocuses
     /// every focusable it is not aiming at, so aiming it at an id no widget
     /// carries is how an input is blurred — otherwise a plain letter would
@@ -1578,10 +1660,12 @@ impl App {
                     .groups
                     .get(at.0)
                     .and_then(|g| g.tiles.get(at.1))
-                    .map(|t| t.app.clone())
+                    .map(|t| (t.is_folder(), t.app_id().map(str::to_owned)))
                 {
-                    Some(id) => self.update(Message::LaunchId(id)),
+                    Some((true, _)) => self.update(Message::ToggleTileFolder(at)),
+                    Some((false, Some(id))) => self.update(Message::LaunchId(id)),
                     None => Task::none(),
+                    Some((false, None)) => Task::none(),
                 }
             }
             Zone::Rail => {
@@ -1664,7 +1748,7 @@ impl App {
     fn search_arrow(&mut self, dir: keynav::Dir) -> Task<Message> {
         match dir {
             keynav::Dir::Down => {
-                let total = crate::search::rank(&self.apps, &self.query).len() + self.found.len();
+                let total = self.search_hits.len() + self.found.len();
                 self.selected = (self.selected + 1).min(total.saturating_sub(1));
             }
             keynav::Dir::Up => self.selected = self.selected.saturating_sub(1),
@@ -1677,6 +1761,7 @@ impl App {
         let layers = Layers {
             highlight: self.nav.is_some(),
             context: self.context.is_some(),
+            tile_folder: self.open_tile_folder.is_some(),
             renaming: self.renaming.is_some(),
             power: self.power_open,
             mode_menu: self.mode_menu,
@@ -1687,6 +1772,7 @@ impl App {
             editing: self.edit.on,
         };
         match escape_target(layers) {
+            Escape::TileFolder => self.open_tile_folder = None,
             Escape::DropHighlight => return self.set_nav(None),
             Escape::Context => self.context = None,
             Escape::CancelRename => self.renaming = None,
@@ -1699,6 +1785,8 @@ impl App {
             Escape::DropPick => self.edit.picked = None,
             Escape::ClearSearch => {
                 self.query.clear();
+                self.search_hits.clear();
+                self.anim_probe = true;
                 self.selected = 0;
                 self.found.clear();
                 return text_input::focus(self.search_id.clone());
@@ -1785,14 +1873,17 @@ impl Application for App {
             // peek never seeds a missing file.
             config: Config::peek(),
             apps: Vec::new(),
+            installed_ids: std::collections::HashSet::new(),
             usage_top: Vec::new(),
             power_open: false,
             error: None,
             query: String::new(),
+            search_hits: Vec::new(),
             selected: 0,
             search_id: cosmic::widget::Id::new("start-menu-search"),
             pointer: Point::ORIGIN,
             context: None,
+            open_tile_folder: None,
             edit: ui::tiles::Edit::default(),
             letter_grid: false,
             list_id: cosmic::widget::Id::new("start-menu-list"),
@@ -1810,6 +1901,7 @@ impl Application for App {
             avatar: Avatar::default(),
             renaming: None,
             found: Vec::new(),
+            anim_probe: true,
             nav: None,
             list_offset: 0.0,
             list_view: LIST_VIEWPORT,
@@ -1922,6 +2014,7 @@ impl Application for App {
                 // the moment the user can see it.
                 self.revealed = true;
                 self.anim_start = Some(std::time::Instant::now());
+                self.anim_probe = true;
                 self.fade = Some(Fade {
                     surface: id,
                     motion: crate::motion::Motion::opening(
@@ -2161,6 +2254,7 @@ impl Application for App {
             Message::ConfigSaved(generation, saved) => {
                 if generation == self.edit_gen {
                     self.config = *saved;
+                    self.anim_probe = true;
                 }
                 // The config just came back from disk, where the Settings
                 // window may have deleted the group the highlight was in.
@@ -2196,6 +2290,8 @@ impl Application for App {
             Message::Query(q) => {
                 let was_searching = !self.query.trim().is_empty();
                 self.query = q;
+                self.refresh_search_hits();
+                self.anim_probe = true;
                 self.selected = 0;
                 // Typing is the search box's; the highlight belongs to the
                 // browse layout the results have just replaced.
@@ -2228,6 +2324,8 @@ impl Application for App {
                 }
                 crate::launcher::Reply::Fill(text) => {
                     self.query = text;
+                    self.refresh_search_hits();
+                    self.anim_probe = true;
                     self.selected = 0;
                     self.ask_launcher();
                     text_input::move_cursor_to_end(self.search_id.clone())
@@ -2296,9 +2394,8 @@ impl Application for App {
                 if self.query.trim().is_empty() {
                     return Task::none();
                 }
-                let hits = crate::search::rank(&self.apps, &self.query);
-                match pick(hits.len(), self.found.len(), self.selected) {
-                    Some(Pick::App(n)) => self.update(Message::Launch(hits[n])),
+                match pick(self.search_hits.len(), self.found.len(), self.selected) {
+                    Some(Pick::App(n)) => self.update(Message::Launch(self.search_hits[n])),
                     Some(Pick::Found(n)) => match &self.found[n].settings_path {
                         Some(path) => self.update(Message::LaunchSettingsPage(path.clone())),
                         None => self.update(Message::LauncherActivate(self.found[n].id)),
@@ -2315,9 +2412,8 @@ impl Application for App {
                     .and_then(|g| g.tiles.get(at.1))
                     .map(|t| {
                         t.label.clone().unwrap_or_else(|| {
-                            self.apps
-                                .iter()
-                                .find(|a| a.id == t.app)
+                            t.app_id()
+                                .and_then(|id| self.apps.iter().find(|a| a.id == id))
                                 .map(|a| a.name.clone())
                                 .unwrap_or_default()
                         })
@@ -2368,7 +2464,10 @@ impl Application for App {
                 }
                 Task::none()
             }
-            Message::AnimTick => Task::none(),
+            Message::AnimTick => {
+                self.anim_probe = false;
+                Task::none()
+            }
             Message::TileNumber(n) => {
                 let installed: std::collections::HashSet<&str> =
                     self.apps.iter().map(|a| a.id.as_str()).collect();
@@ -2385,7 +2484,13 @@ impl Application for App {
                 Task::none()
             }
             Message::OpenContext(target) => {
+                if matches!(target, Target::TileBackground(_))
+                    && (!self.edit.on || self.hover.is_some())
+                {
+                    return Task::none();
+                }
                 self.power_open = false;
+                self.open_tile_folder = None;
                 self.context = Some(Context {
                     target,
                     at: self.pointer,
@@ -2394,6 +2499,16 @@ impl Application for App {
             }
             Message::CloseContext => {
                 self.context = None;
+                Task::none()
+            }
+            Message::ContextMenuPress => Task::none(),
+            Message::ToggleTileFolder(at) => {
+                self.context = None;
+                self.open_tile_folder = (self.open_tile_folder != Some(at)).then_some(at);
+                Task::none()
+            }
+            Message::CloseTileFolder => {
+                self.open_tile_folder = None;
                 Task::none()
             }
             Message::Pin(id) => self.edit(move |c| c.pin(&id)),
@@ -2421,6 +2536,8 @@ impl Application for App {
             Message::ToggleEdit => {
                 // Every change in edit mode is saved as it happens, so
                 // leaving it has nothing left to write.
+                self.context = None;
+                self.open_tile_folder = None;
                 self.edit = ui::tiles::Edit {
                     on: !self.edit.on,
                     picked: None,
@@ -2438,7 +2555,25 @@ impl Application for App {
                 }
                 Some(from) => {
                     self.edit.picked = None;
-                    self.edit(move |c| c.move_tile(from, at.0, at.1))
+                    let into_folder = self
+                        .config
+                        .groups
+                        .get(at.0)
+                        .and_then(|g| g.tiles.get(at.1))
+                        .is_some_and(|tile| tile.is_folder())
+                        && self
+                            .config
+                            .groups
+                            .get(from.0)
+                            .and_then(|g| g.tiles.get(from.1))
+                            .is_some_and(|tile| tile.app_id().is_some());
+                    if into_folder {
+                        self.edit(move |c| {
+                            c.move_into_folder(from, at);
+                        })
+                    } else {
+                        self.edit(move |c| c.move_tile(from, at.0, at.1))
+                    }
                 }
             },
             Message::DropEnd(g) => match self.edit.picked.take() {
@@ -2454,6 +2589,27 @@ impl Application for App {
             },
             Message::AddGroup => self.edit(move |c| {
                 c.add_group(fl!("new-group-name"));
+            }),
+            Message::AddTileFolder(group) => {
+                let picked = self.edit.picked.take();
+                if let Some(at) = picked.filter(|at| {
+                    self.config
+                        .groups
+                        .get(at.0)
+                        .and_then(|g| g.tiles.get(at.1))
+                        .is_some_and(|tile| tile.app_id().is_some())
+                }) {
+                    self.edit(move |c| {
+                        c.make_folder_with_tile(at, group, fl!("new-folder-name"));
+                    })
+                } else {
+                    self.edit(move |c| {
+                        c.add_folder(group, fl!("new-folder-name"));
+                    })
+                }
+            }
+            Message::RemoveTileFolder(at) => self.edit(move |c| {
+                c.remove_folder(at);
             }),
             Message::RenameGroup(g, name) => self.edit(move |c| c.rename_group(g, name.clone())),
             Message::RemoveGroup(g) => {
@@ -2579,14 +2735,16 @@ impl Application for App {
             }
             return remote;
         }
-        // While the menu is on screen, tick at ~30Hz so animated tiles redraw.
-        // Any message is enough — iced re-runs `view`, which picks the current
-        // GIF frame from `tile_elapsed`. `tilemotion::is_animating` keeps still
-        // tiles from redrawing beyond what iced already dedupes. We let the
-        // tick run unconditionally while the popup is up: a sleeping tile
-        // produces the same Handle each frame, so view diffs it to nothing.
-        let anim = cosmic::iced::time::every(std::time::Duration::from_millis(33))
-            .map(|_| Message::AnimTick);
+        // Tick only while a visible tile animation is moving. The probe gives
+        // the first view after opening or changing pictures time to fill the
+        // GIF cache before idle ticks are disabled.
+        let mut subscriptions = vec![remote, focus];
+        if self.should_tick_animations() {
+            subscriptions.push(
+                cosmic::iced::time::every(std::time::Duration::from_millis(33))
+                    .map(|_| Message::AnimTick),
+            );
+        }
         let keys = cosmic::iced::event::listen_with(|event, status, _id| match event {
             cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::KeyPressed {
                 key: KeyCode::Named(named),
@@ -2651,7 +2809,8 @@ impl Application for App {
             }
             _ => None,
         });
-        Subscription::batch([remote, keys, focus, anim])
+        subscriptions.push(keys);
+        Subscription::batch(subscriptions)
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -2712,13 +2871,13 @@ impl Application for App {
         // While searching, results take the list and tile columns together.
         let searching = !self.query.trim().is_empty();
         let main: Element<'_, Message> = if searching {
-            let hits = crate::search::rank(&self.apps, &self.query);
+            let hits = &self.search_hits;
             let selected = self
                 .selected
                 .min((hits.len() + self.found.len()).saturating_sub(1));
             column::with_children(vec![
                 search.into(),
-                ui::app_list::results_view(&self.apps, &hits, &self.found, selected, &self.query),
+                ui::app_list::results_view(&self.apps, hits, &self.found, selected, &self.query),
             ])
             .spacing(spacing.section)
             .width(Length::Fill)
@@ -2765,6 +2924,8 @@ impl Application for App {
                         favs: &self.favs,
                         recent: &self.recent,
                         menu_open: self.right_menu,
+                        open_tile_folder: self.open_tile_folder,
+                        context_open: self.context.is_some(),
                         renaming: self.renaming.as_ref(),
                         focus: self
                             .focus_in(Zone::Tiles)
@@ -2817,9 +2978,11 @@ impl Application for App {
         };
         let mut with_menu = popover(tracked).on_close(Message::CloseContext);
         if let Some(ctx) = &self.context {
-            if let Some(menu) = ui::context::view(ctx, &self.apps, &self.config, &self.favs) {
+            if let Some(menu) =
+                ui::context::view(ctx, &self.apps, &self.config, &self.favs, self.edit)
+            {
                 with_menu = with_menu
-                    .popup(menu)
+                    .popup(mouse_area(menu).on_press(Message::ContextMenuPress))
                     .position(popover::Position::Point(ctx.at));
             }
         }
@@ -2844,6 +3007,7 @@ mod tests {
         let all = Layers {
             highlight: false,
             context: true,
+            tile_folder: false,
             renaming: true,
             power: true,
             mode_menu: true,
@@ -2854,6 +3018,14 @@ mod tests {
             editing: true,
         };
         assert_eq!(escape_target(all), Escape::Context);
+        assert_eq!(
+            escape_target(Layers {
+                tile_folder: true,
+                highlight: true,
+                ..all
+            }),
+            Escape::TileFolder
+        );
         assert_eq!(
             escape_target(Layers {
                 context: false,
@@ -3106,8 +3278,8 @@ mod tests {
             .any(|&(x, y, w, h)| px >= x && px < x + w && py >= y && py < y + h)
     }
 
-    /// Whether a pixel's centre is inside a `w`x`h` frame rounded by `r`.
-    fn inside_frame(px: i32, py: i32, w: f32, h: f32, r: f32) -> bool {
+    /// Whether a pixel centre is inside the rounded frame's half-pixel edge.
+    fn inside_frame_edge(px: i32, py: i32, w: f32, h: f32, r: f32) -> bool {
         let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
         // Fold every corner onto the top-left one.
         let fx = cx.min(w - cx);
@@ -3116,11 +3288,11 @@ mod tests {
             return true;
         }
         let (dx, dy) = (r - fx, r - fy);
-        dx * dx + dy * dy <= r * r
+        dx * dx + dy * dy <= (r + 0.5) * (r + 0.5)
     }
 
     #[test]
-    fn blur_stays_inside_the_rounded_corners_once_rounded() {
+    fn blur_covers_the_antialiased_rounded_corners() {
         // Every built-in roundness, and a fractional radius and width the
         // theme or the density setting could produce.
         for (w, h, radius) in [
@@ -3139,33 +3311,33 @@ mod tests {
             for py in 0..hi {
                 for px in 0..wi {
                     let on = covered(&sent, px, py);
-                    // Never outside the curve, where sharp background would
-                    // show beyond the card's rounded edge.
+                    // Never beyond the renderer's antialiased edge, where
+                    // blur would be visible beyond the card.
                     if on {
                         assert!(
-                            inside_frame(px, py, w.floor(), h, r),
-                            "r={radius}: ({px},{py}) is blurred outside the arc"
+                            inside_frame_edge(px, py, w.floor(), h, r),
+                            "r={radius}: ({px},{py}) is blurred beyond the edge"
                         );
                     }
                 }
             }
-            // Never a row left out inside the curve: the corner's innermost
-            // column is inside the arc on every row below the outermost band
-            // (which the arc makes zero-width by design), so it must be
-            // blurred — this is where rows 2, 6, 10 and 14 went missing.
-            let steps = corner.clamp(1, 12);
-            let first_band = (corner / steps).max(1);
-            for y in first_band..corner {
-                for (px, py) in [
-                    (corner - 1, y),
-                    (wi - corner, y),
-                    (corner - 1, hi - 1 - y),
-                    (wi - corner, hi - 1 - y),
-                ] {
-                    assert!(
-                        covered(&sent, px, py),
-                        "r={radius}: ({px},{py}) inside the curve is not blurred"
-                    );
+            // Every covered pixel in the antialiased corner edge should be
+            // blurred, including pixels in the outermost row and column.
+            for py in 0..corner {
+                for px in 0..corner {
+                    for (x, y) in [
+                        (px, py),
+                        (wi - 1 - px, py),
+                        (px, hi - 1 - py),
+                        (wi - 1 - px, hi - 1 - py),
+                    ] {
+                        if inside_frame_edge(x, y, w.floor(), h, r) {
+                            assert!(
+                                covered(&sent, x, y),
+                                "r={radius}: ({x},{y}) on the edge is not blurred"
+                            );
+                        }
+                    }
                 }
             }
             // Everything outside the corner squares is blurred.

@@ -3,6 +3,7 @@
 mod app;
 mod apps;
 mod brand;
+mod cache;
 mod config;
 mod fade;
 mod favorites;
