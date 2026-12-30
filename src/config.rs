@@ -815,6 +815,38 @@ impl Config {
         dest.insert(to_index.min(dest.len()), tile);
     }
 
+    /// Exchange two top-level tiles, including tiles in different groups.
+    pub fn swap_tiles(&mut self, first: TileRef, second: TileRef) -> bool {
+        if first == second {
+            return false;
+        }
+        let Some(first_len) = self.groups.get(first.0).map(|group| group.tiles.len()) else {
+            return false;
+        };
+        let Some(second_len) = self.groups.get(second.0).map(|group| group.tiles.len()) else {
+            return false;
+        };
+        if first.1 >= first_len || second.1 >= second_len {
+            return false;
+        }
+        if first.0 == second.0 {
+            self.groups[first.0].tiles.swap(first.1, second.1);
+            return true;
+        }
+
+        let (earlier, later, earlier_index, later_index) = if first.0 < second.0 {
+            (first.0, second.0, first.1, second.1)
+        } else {
+            (second.0, first.0, second.1, first.1)
+        };
+        let (before, after) = self.groups.split_at_mut(later);
+        std::mem::swap(
+            &mut before[earlier].tiles[earlier_index],
+            &mut after[0].tiles[later_index],
+        );
+        true
+    }
+
     pub fn add_group(&mut self, name: String) -> usize {
         self.groups.push(Group {
             name,
@@ -1333,6 +1365,25 @@ mod tests {
         }
         c.move_tile((0, 0), 0, 2);
         assert_eq!(ids(&c.groups[0]), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn swapping_tiles_works_within_and_between_groups() {
+        let mut c = Config::default();
+        c.pin("a");
+        c.pin("b");
+        let second_group = c.add_group("Other".into());
+        c.groups[second_group].tiles.push(Tile::medium("c"));
+
+        assert!(c.swap_tiles((0, 0), (0, 1)));
+        assert_eq!(ids(&c.groups[0]), ["b", "a"]);
+        assert!(c.swap_tiles((0, 1), (second_group, 0)));
+        assert_eq!(ids(&c.groups[0]), ["b", "c"]);
+        assert_eq!(ids(&c.groups[second_group]), ["a"]);
+
+        assert!(!c.swap_tiles((0, 0), (0, 0)));
+        assert!(!c.swap_tiles((0, 0), (9, 0)));
+        assert!(!c.swap_tiles((0, 9), (second_group, 0)));
     }
 
     #[test]

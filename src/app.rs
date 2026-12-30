@@ -387,6 +387,8 @@ pub struct App {
     context: Option<Context>,
     open_tile_folder: Option<TileRef>,
     edit: ui::tiles::Edit,
+    tile_drag: Option<TileDrag>,
+    drop_group: Option<usize>,
     letter_grid: bool,
     list_id: cosmic::widget::Id,
     folders: Vec<Folder>,
@@ -516,6 +518,15 @@ pub struct Context {
     pub at: Point,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct TileDrag {
+    source: TileRef,
+    origin: Point,
+    active: bool,
+}
+
+const TILE_DRAG_THRESHOLD: f32 = 8.0;
+
 /// Keys the open menu handles itself, whichever widget the press reached.
 /// Enter is not one of them: it arrives either from the search input's own
 /// submit or, once the keyboard has moved off the input, from the
@@ -611,7 +622,10 @@ pub enum Message {
     /// Whether a tile with a picture also draws its app icon.
     SetTileIconOverImage(TileRef, bool),
     /// The pointer entered or left a tile — tracked to drive OnHighlight GIFs.
-    TileHover(Option<TileRef>),
+    TileHover(TileRef),
+    TileHoverLeave(TileRef),
+    TileGroupHover(usize),
+    TileGroupLeave(usize),
     /// Advance animated-GIF tiles.
     AnimTick,
     /// Ctrl+1..9: launch the n'th pinned tile.
@@ -672,6 +686,12 @@ pub enum Message {
     ConfigSaved(u64, Box<Config>),
     /// A tile pressed in edit mode: pick it up, drop onto it, or put it back.
     TileClicked(TileRef),
+    /// The pointer press starts a potential drag; a small movement threshold
+    /// distinguishes it from the existing click-to-pick action.
+    TilePointerPressed(TileRef),
+    TilePointerReleased,
+    DropTileOn(TileRef, TileRef),
+    DropTileInGroup(TileRef, usize),
     DropEnd(usize),
     DropNew,
     AddGroup,
@@ -2011,6 +2031,8 @@ impl Application for App {
             context: None,
             open_tile_folder: None,
             edit: ui::tiles::Edit::default(),
+            tile_drag: None,
+            drop_group: None,
             letter_grid: false,
             list_id: cosmic::widget::Id::new("start-menu-list"),
             folders: Vec::new(),
@@ -2585,9 +2607,26 @@ impl Application for App {
                 self.edit(move |c| c.set_tile_icon_over_image(at, on))
             }
             Message::TileHover(at) => {
-                if self.hover != at {
-                    self.hover = at;
+                if self.hover != Some(at) {
+                    self.hover = Some(at);
                     self.refresh_highlight_clock();
+                }
+                Task::none()
+            }
+            Message::TileHoverLeave(at) => {
+                if self.hover == Some(at) {
+                    self.hover = None;
+                    self.refresh_highlight_clock();
+                }
+                Task::none()
+            }
+            Message::TileGroupHover(group) => {
+                self.drop_group = Some(group);
+                Task::none()
+            }
+            Message::TileGroupLeave(group) => {
+                if self.drop_group == Some(group) {
+                    self.drop_group = None;
                 }
                 Task::none()
             }
@@ -2622,7 +2661,50 @@ impl Application for App {
             }
             Message::Pointer(p) => {
                 self.pointer = p;
+                if let Some(mut drag) = self.tile_drag {
+                    if !drag.active && p.distance(drag.origin) > TILE_DRAG_THRESHOLD {
+                        drag.active = true;
+                        self.tile_drag = Some(drag);
+                        self.edit.picked = Some(drag.source);
+                    }
+                }
                 Task::none()
+            }
+            Message::TilePointerPressed(at) => {
+                if self.edit.on {
+                    self.hover = Some(at);
+                    self.refresh_highlight_clock();
+                    self.tile_drag = Some(TileDrag {
+                        source: at,
+                        origin: self.pointer,
+                        active: false,
+                    });
+                }
+                Task::none()
+            }
+            Message::TilePointerReleased => {
+                let Some(drag) = self.tile_drag.take() else {
+                    return Task::none();
+                };
+                if !self.edit.on {
+                    return Task::none();
+                }
+                if !drag.active {
+                    return if self.hover == Some(drag.source) {
+                        self.update(Message::TileClicked(drag.source))
+                    } else {
+                        Task::none()
+                    };
+                }
+
+                self.edit.picked = None;
+                if let Some(target) = self.hover {
+                    self.update(Message::DropTileOn(drag.source, target))
+                } else if let Some(group) = self.drop_group {
+                    self.update(Message::DropTileInGroup(drag.source, group))
+                } else {
+                    Task::none()
+                }
             }
             Message::OpenContext(target) => {
                 if matches!(target, Target::TileBackground(_))
@@ -2684,6 +2766,8 @@ impl Application for App {
                     on: !self.edit.on,
                     picked: None,
                 };
+                self.tile_drag = None;
+                self.drop_group = None;
                 Task::none()
             }
             Message::TileClicked(at) => match self.edit.picked {
@@ -2718,6 +2802,35 @@ impl Application for App {
                     }
                 }
             },
+            Message::DropTileOn(from, at) => {
+                let target = self
+                    .config
+                    .groups
+                    .get(at.0)
+                    .and_then(|group| group.tiles.get(at.1));
+                if target.is_some_and(|tile| tile.is_folder()) {
+                    let can_add = self
+                        .config
+                        .groups
+                        .get(from.0)
+                        .and_then(|group| group.tiles.get(from.1))
+                        .is_some_and(|tile| tile.app_id().is_some());
+                    if can_add {
+                        self.edit(move |config| {
+                            config.move_into_folder(from, at);
+                        })
+                    } else {
+                        Task::none()
+                    }
+                } else {
+                    self.edit(move |config| {
+                        config.swap_tiles(from, at);
+                    })
+                }
+            }
+            Message::DropTileInGroup(from, group) => {
+                self.edit(move |config| config.move_tile(from, group, usize::MAX))
+            }
             Message::DropEnd(g) => match self.edit.picked.take() {
                 Some(from) => self.edit(move |c| c.move_tile(from, g, usize::MAX)),
                 None => Task::none(),
@@ -2895,6 +3008,32 @@ impl Application for App {
         // the first view after opening or changing pictures time to fill the
         // GIF cache before idle ticks are disabled.
         let mut subscriptions = vec![remote, focus];
+        subscriptions.push(cosmic::iced::event::listen_with(
+            |event, _, _| match event {
+                cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::CursorMoved {
+                    position,
+                }) => Some(Message::Pointer(position)),
+                cosmic::iced::Event::Touch(cosmic::iced::touch::Event::FingerMoved {
+                    position,
+                    ..
+                }) => Some(Message::Pointer(position)),
+                _ => None,
+            },
+        ));
+        if self.edit.on {
+            subscriptions.push(cosmic::iced::event::listen_with(
+                |event, _, _| match event {
+                    cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonReleased(
+                        cosmic::iced::mouse::Button::Left,
+                    ))
+                    | cosmic::iced::Event::Touch(
+                        cosmic::iced::touch::Event::FingerLifted { .. }
+                        | cosmic::iced::touch::Event::FingerLost { .. },
+                    ) => Some(Message::TilePointerReleased),
+                    _ => None,
+                },
+            ));
+        }
         if self.config.has_media_tile() {
             subscriptions.push(Subscription::run_with((), |()| {
                 futures::stream::unfold(
@@ -3167,7 +3306,7 @@ impl Application for App {
 
         // The pointer is tracked over the same box the menu is positioned
         // in, so the menu opens exactly where the right-click was.
-        let tracked = mouse_area(body).on_move(Message::Pointer);
+        let tracked = mouse_area(body);
         let tracked = if self.context.is_some() {
             tracked.on_press(Message::CloseContext)
         } else {

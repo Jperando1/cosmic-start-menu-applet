@@ -65,7 +65,7 @@ pub fn rename_input_id() -> cosmic::widget::Id {
     cosmic::widget::Id::new("tile-rename")
 }
 
-/// Edit mode: tiles are picked up and dropped instead of launched.
+/// Edit mode: tiles can be dragged or picked up and dropped instead of launched.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Edit {
     pub on: bool,
@@ -286,11 +286,7 @@ fn tile<'a>(args: TileArgs<'a>) -> Element<'a, Message> {
         .padding(0)
         .width(Length::Fixed(w))
         .height(Length::Fixed(h))
-        .on_press(if edit.on {
-            Message::TileClicked(at)
-        } else {
-            Message::LaunchId(app.id.clone())
-        });
+        .on_press_maybe((!edit.on).then(|| Message::LaunchId(app.id.clone())));
     // The picture sits in a layer under the button, masked to the tile's
     // rounded corners: a rectangular `clip` left its square corners poking
     // past the radius. A decode failure falls back to the raw path, which at
@@ -324,9 +320,12 @@ fn tile<'a>(args: TileArgs<'a>) -> Element<'a, Message> {
         }
         None => button.into(),
     };
-    mouse_area(button)
-        .on_right_press(Message::OpenContext(Target::Tile(at)))
-        .into()
+    let area = mouse_area(button).on_right_press(Message::OpenContext(Target::Tile(at)));
+    if edit.on {
+        area.on_press(Message::TilePointerPressed(at)).into()
+    } else {
+        area.into()
+    }
 }
 
 fn media_button<'a>(
@@ -462,7 +461,7 @@ fn media_tile<'a>(
             .padding(0)
             .width(Length::Fixed(width))
             .height(Length::Fixed(height))
-            .on_press(Message::TileClicked(at))
+            .on_press_maybe(None)
             .into()
     } else {
         card.into()
@@ -644,12 +643,13 @@ fn folder_tile<'a>(args: FolderArgs<'a>) -> Element<'a, Message> {
     .padding(0)
     .width(Length::Fixed(w))
     .height(Length::Fixed(h))
-    .on_press(if edit.on {
-        Message::TileClicked(at)
-    } else {
-        Message::ToggleTileFolder(at)
-    });
+    .on_press_maybe((!edit.on).then_some(Message::ToggleTileFolder(at)));
     let trigger = mouse_area(button).on_right_press(Message::OpenContext(Target::Tile(at)));
+    let trigger = if edit.on {
+        trigger.on_press(Message::TilePointerPressed(at))
+    } else {
+        trigger
+    };
     let mut popup = popover(trigger)
         .position(cosmic::widget::popover::Position::Bottom)
         .on_close(Message::CloseTileFolder);
@@ -915,7 +915,7 @@ pub fn view<'a>(
             let dims = (span(p.cols, gap), span(p.rows, gap));
             if let Some(folder_tiles) = t.folder_tiles() {
                 let name = t.label.as_deref().unwrap_or("Folder");
-                let tile_el = mouse_area(folder_tile(FolderArgs {
+                let tile_area = mouse_area(folder_tile(FolderArgs {
                     at: at_ref,
                     name,
                     size: t.size,
@@ -928,13 +928,13 @@ pub fn view<'a>(
                     folder_tiles,
                     apps,
                 }))
-                .on_enter(Message::TileHover(Some(at_ref)))
-                .on_exit(Message::TileHover(None));
-                layer.push(pin(tile_el).x(at.0).y(at.1).into());
+                .on_enter(Message::TileHover(at_ref))
+                .on_exit(Message::TileHoverLeave(at_ref));
+                layer.push(pin(tile_area).x(at.0).y(at.1).into());
                 continue;
             }
             if t.is_media() {
-                let tile_el = mouse_area(media_tile(
+                let tile_area = mouse_area(media_tile(
                     at_ref,
                     dims,
                     config.finish,
@@ -942,9 +942,14 @@ pub fn view<'a>(
                     focus == Some(at_ref),
                     media,
                 ))
-                .on_enter(Message::TileHover(Some(at_ref)))
-                .on_exit(Message::TileHover(None))
+                .on_enter(Message::TileHover(at_ref))
+                .on_exit(Message::TileHoverLeave(at_ref))
                 .on_right_press(Message::OpenContext(Target::Tile(at_ref)));
+                let tile_el = if edit.on {
+                    tile_area.on_press(Message::TilePointerPressed(at_ref))
+                } else {
+                    tile_area
+                };
                 layer.push(pin(tile_el).x(at.0).y(at.1).into());
                 continue;
             }
@@ -1016,11 +1021,12 @@ pub fn view<'a>(
                 renaming: draft,
                 focus: is_focus,
             }))
-            .on_enter(Message::TileHover(Some(at_ref)))
-            .on_exit(Message::TileHover(None));
+            .on_enter(Message::TileHover(at_ref))
+            .on_exit(Message::TileHoverLeave(at_ref));
             layer.push(pin(tile_el).x(at.0).y(at.1).into());
         }
-        groups = groups.push(heading(g, &group.name, spacing, edit));
+        let heading = heading(g, &group.name, spacing, edit);
+        groups = groups.push(heading);
         if visible.is_empty() {
             let placeholder: Element<'a, Message> = if edit.on {
                 let empty = container(text::caption(fl!("empty-group")))
@@ -1028,7 +1034,9 @@ pub fn view<'a>(
                     .height(Length::Fixed(span(2, gap)))
                     .center_y(Length::Fill);
                 let mut area = mouse_area(empty)
-                    .on_right_press(Message::OpenContext(Target::TileBackground(g)));
+                    .on_right_press(Message::OpenContext(Target::TileBackground(g)))
+                    .on_enter(Message::TileGroupHover(g))
+                    .on_exit(Message::TileGroupLeave(g));
                 if context_open {
                     area = area.on_press(Message::CloseContext);
                 }
@@ -1043,8 +1051,10 @@ pub fn view<'a>(
             .width(Length::Fixed(grid_width(spacing, cells)))
             .height(Length::Fixed(span(packed.rows.max(1), gap)));
         let grid: Element<'a, Message> = if edit.on {
-            let mut area =
-                mouse_area(grid).on_right_press(Message::OpenContext(Target::TileBackground(g)));
+            let mut area = mouse_area(grid)
+                .on_right_press(Message::OpenContext(Target::TileBackground(g)))
+                .on_enter(Message::TileGroupHover(g))
+                .on_exit(Message::TileGroupLeave(g));
             if context_open {
                 area = area.on_press(Message::CloseContext);
             }

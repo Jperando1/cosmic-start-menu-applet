@@ -102,7 +102,9 @@ Bind it to Super (`Super_L`). Press Super and the menu opens.
   right-click a tile for colour, picture, resize, and move-to-group options.
   The neutral tile finish stays grey in dark mode and becomes a soft
   grey-white in light mode; the same colour is available as a per-tile swatch.
-  Tap a tile to pick it up and tap where it should go.
+  Drag a tile onto another tile to swap them, onto a folder to add an app, or
+  into a group's blank area to move it there. Click a tile and then a target
+  to move it without dragging.
 - **Tile folders:** while editing, right-click blank space in a tile group
   and choose **Add folder**. The folder appears in that group. Pick an app
   tile first to create it with that app, or pick an app and tap an existing
