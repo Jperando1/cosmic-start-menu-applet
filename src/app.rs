@@ -365,6 +365,13 @@ pub struct App {
     /// that did it cannot reopen it. See [`REOPEN_GUARD`].
     closed_by_focus: Option<std::time::Instant>,
     config: Config,
+    activation_token_sender: Option<
+        cosmic::cctk::sctk::reexports::calloop::channel::Sender<
+            cosmic::applet::token::subscription::TokenRequest,
+        >,
+    >,
+    activation_tokens_finished: bool,
+    pending_activations: std::collections::VecDeque<ActivationTarget>,
     apps: Vec<AppEntry>,
     installed_ids: std::collections::HashSet<String>,
     usage_top: Vec<String>,
@@ -526,6 +533,39 @@ pub enum Key {
     ShiftTab,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivationTarget {
+    Menu,
+    System,
+    Account,
+}
+
+impl ActivationTarget {
+    fn token_request(self) -> cosmic::applet::token::subscription::TokenRequest {
+        let (app_id, exec) = match self {
+            Self::Menu => (
+                "io.github.jjnuthuagen.StartMenuSettings",
+                "start-menu-settings",
+            ),
+            Self::System => ("com.system76.CosmicSettings", "system-settings"),
+            Self::Account => ("com.system76.CosmicSettings", "account-settings"),
+        };
+        cosmic::applet::token::subscription::TokenRequest {
+            app_id: app_id.to_owned(),
+            exec: exec.to_owned(),
+        }
+    }
+
+    fn from_exec(exec: &str) -> Option<Self> {
+        match exec {
+            "start-menu-settings" => Some(Self::Menu),
+            "system-settings" => Some(Self::System),
+            "account-settings" => Some(Self::Account),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     TogglePopup,
@@ -588,6 +628,7 @@ pub enum Message {
     ShowError(String),
     OpenSettings,
     OpenSystemSettings,
+    ActivationToken(cosmic::applet::token::subscription::TokenUpdate),
     Query(String),
     KeyPress(Key),
     /// A plain letter with the highlight in the app list: a jump to that
@@ -609,6 +650,7 @@ pub enum Message {
     CloseTileFolder,
     Pin(String),
     Unpin(String),
+    SetAppHidden(String, bool),
     Resize(TileRef, TileSize),
     MoveToGroup(TileRef, usize),
     NewGroupWith(TileRef),
@@ -664,6 +706,7 @@ impl Message {
                 | Message::ShowError(_)
                 | Message::ConfigSaved(..)
                 | Message::FavouritesSaved(_)
+                | Message::ActivationToken(_)
         )
     }
 }
@@ -1334,6 +1377,7 @@ impl App {
             &self.apps,
             &self.usage_top,
             &self.recent,
+            &self.config.hidden_app_ids,
             self.config.show_most_used,
         )
     }
@@ -1400,6 +1444,66 @@ impl App {
         }
     }
 
+    fn request_activation_token(&mut self, target: ActivationTarget) {
+        if self.activation_tokens_finished {
+            self.launch_activation_target(target, None);
+            return;
+        }
+        let Some(sender) = self.activation_token_sender.clone() else {
+            self.pending_activations.push_back(target);
+            return;
+        };
+        if let Err(err) = sender.send(target.token_request()) {
+            tracing::warn!("could not request activation token: {err:?}");
+            self.launch_activation_target(target, None);
+        }
+    }
+
+    fn launch_activation_target(&mut self, target: ActivationTarget, token: Option<String>) {
+        if token.is_none() {
+            tracing::warn!("activation token unavailable; settings may not be raised");
+        }
+        let result = match target {
+            ActivationTarget::Menu => crate::settings::open_window(token.as_deref()),
+            ActivationTarget::System => crate::session::open_settings_page(None, token.as_deref()),
+            ActivationTarget::Account => {
+                crate::session::open_settings_page(Some("users"), token.as_deref())
+            }
+        };
+        self.report(result);
+    }
+
+    fn handle_activation_token_update(
+        &mut self,
+        update: cosmic::applet::token::subscription::TokenUpdate,
+    ) {
+        use cosmic::applet::token::subscription::TokenUpdate;
+
+        match update {
+            TokenUpdate::Init(sender) => {
+                self.activation_token_sender = Some(sender);
+                self.activation_tokens_finished = false;
+                while let Some(target) = self.pending_activations.pop_front() {
+                    self.request_activation_token(target);
+                }
+            }
+            TokenUpdate::Finished => {
+                self.activation_token_sender = None;
+                self.activation_tokens_finished = true;
+                while let Some(target) = self.pending_activations.pop_front() {
+                    self.launch_activation_target(target, None);
+                }
+            }
+            TokenUpdate::ActivationToken { token, exec } => {
+                if let Some(target) = ActivationTarget::from_exec(&exec) {
+                    self.launch_activation_target(target, token);
+                } else {
+                    tracing::debug!("ignoring unrelated activation token request: {exec}");
+                }
+            }
+        }
+    }
+
     fn spacing(&self) -> Spacing {
         match self.mode {
             Mode::Panel => Spacing::from_theme(self.core.system_theme()),
@@ -1431,6 +1535,7 @@ impl App {
             apps: &self.apps,
             most_used: &self.usage_top,
             recent: &self.recent,
+            hidden_app_ids: &self.config.hidden_app_ids,
             show_most_used: self.config.show_most_used,
             mode: self.config.list_mode,
             folders: &self.folders,
@@ -1871,6 +1976,9 @@ impl Application for App {
             // surface's position are needed before the first full load, and
             // peek never seeds a missing file.
             config: Config::peek(),
+            activation_token_sender: None,
+            activation_tokens_finished: false,
+            pending_activations: std::collections::VecDeque::new(),
             apps: Vec::new(),
             installed_ids: std::collections::HashSet::new(),
             usage_top: Vec::new(),
@@ -2512,6 +2620,7 @@ impl Application for App {
             }
             Message::Pin(id) => self.edit(move |c| c.pin(&id)),
             Message::Unpin(id) => self.edit(move |c| c.unpin(&id)),
+            Message::SetAppHidden(id, hidden) => self.edit(move |c| c.set_app_hidden(&id, hidden)),
             Message::Resize(r, size) => self.edit(move |c| c.resize(r, size)),
             Message::MoveToGroup(r, g) => self.edit(move |c| c.move_tile(r, g, usize::MAX)),
             Message::NewGroupWith(r) => self.edit(move |c| {
@@ -2618,14 +2727,17 @@ impl Application for App {
                 self.edit(move |c| c.remove_group(g))
             }
             Message::OpenSettings => {
-                crate::settings::open_window();
+                self.request_activation_token(ActivationTarget::Menu);
                 // A window over the popup would leave it orphaned beneath.
                 self.close_popup()
             }
             Message::OpenSystemSettings => {
-                let r = crate::session::open_settings_page(None);
-                self.report(r);
+                self.request_activation_token(ActivationTarget::System);
                 self.close_popup()
+            }
+            Message::ActivationToken(update) => {
+                self.handle_activation_token_update(update);
+                Task::none()
             }
             Message::ShowError(e) => {
                 self.error = Some(e);
@@ -2660,8 +2772,7 @@ impl Application for App {
                 }
             }
             Message::OpenAccount => {
-                let r = crate::session::open_settings_page(Some("users"));
-                self.report(r);
+                self.request_activation_token(ActivationTarget::Account);
                 self.close_popup()
             }
         }
@@ -2698,7 +2809,10 @@ impl Application for App {
                     .map(|serial| (Message::FadeFrame(serial), Some(receiver)))
             })
         });
-        let remote = Subscription::batch([remote, launcher, frames]);
+        let activation_tokens =
+            cosmic::applet::token::subscription::activation_token_subscription(0u8)
+                .map(Message::ActivationToken);
+        let remote = Subscription::batch([remote, launcher, frames, activation_tokens]);
         // Focus is listened for while any surface exists, the fading one
         // included: a press during the fade-out hands that surface the
         // keyboard back, and a listener started only then could miss the
@@ -3008,6 +3122,33 @@ impl Application for App {
 mod tests {
     use super::*;
 
+    #[test]
+    fn activation_tokens_route_to_the_requested_settings_page() {
+        let cases = [
+            (
+                ActivationTarget::Menu,
+                "start-menu-settings",
+                "io.github.jjnuthuagen.StartMenuSettings",
+            ),
+            (
+                ActivationTarget::System,
+                "system-settings",
+                "com.system76.CosmicSettings",
+            ),
+            (
+                ActivationTarget::Account,
+                "account-settings",
+                "com.system76.CosmicSettings",
+            ),
+        ];
+        for (target, exec, app_id) in cases {
+            let request = target.token_request();
+            assert_eq!(request.exec, exec);
+            assert_eq!(request.app_id, app_id);
+            assert_eq!(ActivationTarget::from_exec(exec), Some(target));
+        }
+    }
+
     fn layers() -> Layers {
         Layers::default()
     }
@@ -3168,6 +3309,7 @@ mod tests {
             Message::Unfocused(Id::RESERVED),
             Message::PopupClosed(Id::RESERVED),
             Message::FocusGone(1),
+            Message::ActivationToken(cosmic::applet::token::subscription::TokenUpdate::Finished),
         ] {
             assert!(!machinery.is_input(), "{machinery:?}");
         }

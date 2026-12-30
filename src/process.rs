@@ -39,6 +39,26 @@ pub fn host_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     }
 }
 
+/// A host command with an environment variable set in the host process.
+pub fn host_command_with_env(
+    program: impl AsRef<std::ffi::OsStr>,
+    key: &str,
+    value: &str,
+) -> Command {
+    if in_flatpak() {
+        let mut command = Command::new("flatpak-spawn");
+        command
+            .arg(format!("--env={key}={value}"))
+            .arg("--host")
+            .arg(program);
+        command
+    } else {
+        let mut command = Command::new(program);
+        command.env(key, value);
+        command
+    }
+}
+
 /// Spawn `command`, reaping it in the background.
 ///
 /// Returns the child's pid on success. The child's exit status is deliberately

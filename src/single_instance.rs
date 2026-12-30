@@ -15,7 +15,7 @@ const NAME: &str = "io.github.jjnuthuagen.StartMenuSettings";
 const PATH: &str = "/io/github/jjnuthuagen/StartMenuSettings";
 
 /// Requests from later invocations, read by the window's subscription.
-static PRESENT: OnceLock<Mutex<Option<mpsc::UnboundedReceiver<()>>>> = OnceLock::new();
+static PRESENT: OnceLock<Mutex<Option<mpsc::UnboundedReceiver<Option<String>>>>> = OnceLock::new();
 
 #[zbus::proxy(
     interface = "io.github.jjnuthuagen.StartMenuSettings",
@@ -24,20 +24,20 @@ static PRESENT: OnceLock<Mutex<Option<mpsc::UnboundedReceiver<()>>>> = OnceLock:
 )]
 trait Present {
     /// Ask the running window to raise and focus itself.
-    fn present(&self) -> zbus::Result<()>;
+    fn present(&self, activation_token: zbus::zvariant::Optional<String>) -> zbus::Result<()>;
 }
 
 /// The object served by whichever process owns the name.
 struct Service {
-    requests: mpsc::UnboundedSender<()>,
+    requests: mpsc::UnboundedSender<Option<String>>,
 }
 
 #[zbus::interface(name = "io.github.jjnuthuagen.StartMenuSettings")]
 impl Service {
-    fn present(&self) {
+    fn present(&self, activation_token: zbus::zvariant::Optional<String>) {
         // A closed receiver means the window is on its way out; the caller is
         // about to find the name free and open its own.
-        let _ = self.requests.send(());
+        let _ = self.requests.send(activation_token.into());
     }
 }
 
@@ -48,7 +48,13 @@ pub fn claim() -> Claim {
         NAME,
         PATH,
         |requests| Service { requests },
-        |connection| async move { PresentProxy::new(&connection).await?.present().await },
+        |connection| async move {
+            let activation_token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+            PresentProxy::new(&connection)
+                .await?
+                .present(activation_token.into())
+                .await
+        },
     );
     if let Some(requests) = requests {
         let _ = PRESENT.set(Mutex::new(Some(requests)));
@@ -61,6 +67,6 @@ pub fn claim() -> Claim {
 /// Yields nothing at all when this process did not claim the name, or when the
 /// receiver has already been taken — the subscription is built once, but iced
 /// is free to call `subscription()` as often as it likes.
-pub fn requests() -> Option<mpsc::UnboundedReceiver<()>> {
+pub fn requests() -> Option<mpsc::UnboundedReceiver<Option<String>>> {
     PRESENT.get()?.lock().ok()?.take()
 }

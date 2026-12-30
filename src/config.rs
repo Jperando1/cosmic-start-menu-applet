@@ -289,6 +289,8 @@ pub struct Config {
     pub open_animation_ms: u16,
     pub close_animation_ms: u16,
     pub search: Search,
+    /// Desktop-entry IDs omitted from the browse list and Most used section.
+    pub hidden_app_ids: Vec<String>,
     pub system_panel: SystemPanel,
     #[serde(rename = "group")]
     pub groups: Vec<Group>,
@@ -310,6 +312,7 @@ impl Default for Config {
             open_animation_ms: crate::motion::DEFAULT_OPEN_MS,
             close_animation_ms: crate::motion::DEFAULT_CLOSE_MS,
             search: Search::default(),
+            hidden_app_ids: Vec::new(),
             system_panel: SystemPanel::default(),
             groups: Vec::new(),
         }
@@ -338,6 +341,7 @@ const HEADER: &str = "\
 # Super-key menu: corner | top | centre. `[search]` toggles result sections.
 # `open_animation_ms` and `close_animation_ms` set transition durations (0–500).
 # `locked` hides the menu's own view switches; use the Settings window.
+# `hidden_app_ids` hides apps from the browse list and Most used, not search.
 # `[system_panel]` picks the rail's default apps (desktop ids) and which
 # of the browser / files / terminal / task-manager shortcuts are shown.
 # A tile's `color` is `#rrggbb` or `@theme` (the theme-adaptive neutral fill),
@@ -611,6 +615,21 @@ impl Config {
                         .is_some_and(|tiles| tiles.iter().any(|tile| tile.app_id() == Some(app)))
             })
         })
+    }
+
+    pub fn is_app_hidden(&self, app_id: &str) -> bool {
+        self.hidden_app_ids.iter().any(|id| id == app_id)
+    }
+
+    /// Hide or restore an app in the browse list; duplicate ids are avoided.
+    pub fn set_app_hidden(&mut self, app_id: &str, hidden: bool) {
+        if hidden {
+            if !self.is_app_hidden(app_id) {
+                self.hidden_app_ids.push(app_id.to_owned());
+            }
+        } else {
+            self.hidden_app_ids.retain(|id| id != app_id);
+        }
     }
 
     /// Append a Medium tile to the first group, creating it if needed.
@@ -961,6 +980,25 @@ mod tests {
             (c.list_mode, c.right_side, c.finish),
             (ListMode::Folders, RightSide::Recent, TileFinish::Accent)
         );
+    }
+
+    #[test]
+    fn hidden_apps_default_toggle_and_round_trip() {
+        let old: Config = toml::from_str("finish = \"solid\"").unwrap();
+        assert!(old.hidden_app_ids.is_empty());
+
+        let mut config = Config::default();
+        config.set_app_hidden("example.desktop", true);
+        config.set_app_hidden("example.desktop", true);
+        assert!(config.is_app_hidden("example.desktop"));
+        assert_eq!(config.hidden_app_ids, ["example.desktop"]);
+
+        let decoded: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert!(decoded.is_app_hidden("example.desktop"));
+        let mut config = decoded;
+        config.set_app_hidden("example.desktop", false);
+        assert!(!config.is_app_hidden("example.desktop"));
+        assert!(config.hidden_app_ids.is_empty());
     }
 
     #[test]

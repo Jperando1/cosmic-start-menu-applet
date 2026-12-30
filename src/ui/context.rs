@@ -171,6 +171,16 @@ pub fn view<'a>(
                     Message::Pin(app.id.clone()),
                 )
             });
+            let (icon_name, label_key, hidden) = if config.is_app_hidden(&app.id) {
+                ("view-reveal-symbolic", "ctx-show-in-list", false)
+            } else {
+                ("view-conceal-symbolic", "ctx-hide-from-list", true)
+            };
+            items.push(item(
+                icon_name,
+                fl!(label_key),
+                Message::SetAppHidden(app.id.clone(), hidden),
+            ));
             items.push(if favs.contains(&app.id) {
                 item(
                     "starred-symbolic",

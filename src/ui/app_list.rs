@@ -175,6 +175,7 @@ pub struct ListView<'a> {
     pub most_used: &'a [String],
     /// Recently launched, newest first: the second pinned block.
     pub recent: &'a [String],
+    pub hidden_app_ids: &'a [String],
     pub show_most_used: bool,
     pub mode: ListMode,
     pub folders: &'a [Folder],
@@ -325,6 +326,7 @@ pub fn pinned(
     apps: &[App],
     most_used: &[String],
     recent: &[String],
+    hidden_app_ids: &[String],
     show_most_used: bool,
 ) -> Vec<usize> {
     if !show_most_used {
@@ -333,10 +335,15 @@ pub fn pinned(
     let find = |id: &String| apps.iter().position(|a| &a.id == id);
     let mut top: Vec<usize> = most_used
         .iter()
+        .filter(|id| !hidden_app_ids.contains(*id))
         .filter_map(find)
         .take(MOST_USED_CAP)
         .collect();
-    for i in recent.iter().filter_map(find) {
+    for i in recent
+        .iter()
+        .filter(|id| !hidden_app_ids.contains(*id))
+        .filter_map(find)
+    {
         if top.len() >= MOST_USED_CAP {
             break;
         }
@@ -462,9 +469,21 @@ pub fn plan(v: &ListView<'_>) -> Vec<Line> {
     }
     let list = v.apps;
     let mut out: Vec<Line> = Vec::with_capacity(list.len() + 40);
+    let mut skip: Vec<usize> = list
+        .iter()
+        .enumerate()
+        .filter_map(|(i, app)| v.hidden_app_ids.contains(&app.id).then_some(i))
+        .collect();
     // The pinned zone: the apps he actually opens, above the first letter
     // or category header in every mode.
-    let top = pinned(list, v.most_used, v.recent, v.show_most_used);
+    let top = pinned(
+        list,
+        v.most_used,
+        v.recent,
+        v.hidden_app_ids,
+        v.show_most_used,
+    );
+    skip.extend(top.iter().copied());
     if !top.is_empty() {
         out.push(Line::Label(fl!("most-used")));
         out.extend(top.iter().copied().map(Line::App));
@@ -472,9 +491,9 @@ pub fn plan(v: &ListView<'_>) -> Vec<Line> {
     // Every section is drawn without the apps the pinned block already
     // shows, so no app appears twice on the same screen.
     match v.mode {
-        ListMode::Az => az(&mut out, apps::sections_excluding(list, &top)),
+        ListMode::Az => az(&mut out, apps::sections_excluding(list, &skip)),
         ListMode::Category => {
-            for (key, idxs) in apps::category_sections_excluding(list, &top) {
+            for (key, idxs) in apps::category_sections_excluding(list, &skip) {
                 out.push(Line::Category(key));
                 out.extend(idxs.into_iter().map(Line::App));
             }
@@ -482,7 +501,7 @@ pub fn plan(v: &ListView<'_>) -> Vec<Line> {
         // No folders found (no App Library file, or an unreadable one) means
         // the plain A–Z list rather than an empty section.
         ListMode::Folders if v.folders.is_empty() => {
-            az(&mut out, apps::sections_excluding(list, &top));
+            az(&mut out, apps::sections_excluding(list, &skip));
         }
         ListMode::Folders => {
             out.push(Line::Label(fl!("folders")));
@@ -498,12 +517,12 @@ pub fn plan(v: &ListView<'_>) -> Vec<Line> {
                             .apps
                             .iter()
                             .copied()
-                            .filter(|i| !top.contains(i))
+                            .filter(|i| !skip.contains(i))
                             .map(Line::FolderApp),
                     );
                 }
             }
-            az(&mut out, apps::sections_of_excluding(list, v.loose, &top));
+            az(&mut out, apps::sections_of_excluding(list, v.loose, &skip));
         }
     }
     out
@@ -698,10 +717,10 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let top = pinned(&apps, &most, &recent, true);
+        let top = pinned(&apps, &most, &recent, &[], true);
         assert_eq!(top, vec![0, 1, 2, 5, 6]);
         assert_eq!(top.len(), MOST_USED_CAP);
-        assert!(pinned(&apps, &most, &recent, false).is_empty());
+        assert!(pinned(&apps, &most, &recent, &[], false).is_empty());
     }
 
     #[test]
@@ -723,6 +742,7 @@ mod tests {
             apps,
             most_used: &[],
             recent: &[],
+            hidden_app_ids: &[],
             show_most_used: false,
             mode: ListMode::Az,
             folders,
@@ -747,6 +767,37 @@ mod tests {
                 Line::App(1),
             ]
         );
+    }
+
+    #[test]
+    fn hidden_apps_are_omitted_from_the_browse_list_and_most_used_but_searchable() {
+        let apps = vec![
+            app("hidden-most", "Hidden Most"),
+            app("visible-most", "Visible Most"),
+            app("hidden-recent", "Hidden Recent"),
+            app("visible-recent", "Visible Recent"),
+            app("browse-only", "Browse Only"),
+        ];
+        let hidden = vec!["hidden-most".into(), "hidden-recent".into()];
+        let most = vec!["hidden-most".into(), "visible-most".into()];
+        let recent = vec!["hidden-recent".into(), "visible-recent".into()];
+        let open = HashSet::new();
+        let mut view = view_of(&apps, &[], &open);
+        view.hidden_app_ids = &hidden;
+        view.most_used = &most;
+        view.recent = &recent;
+        view.show_most_used = true;
+
+        let lines = plan(&view);
+        let rows: Vec<usize> = lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::App(i) | Line::FolderApp(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows, vec![1, 3, 4]);
+        assert_eq!(crate::search::rank(&apps, "Hidden Most"), vec![0]);
     }
 
     #[test]
@@ -791,6 +842,25 @@ mod tests {
     }
 
     #[test]
+    fn hidden_apps_are_omitted_from_open_folders() {
+        let apps = vec![app("hidden", "Hidden"), app("visible", "Visible")];
+        let folders = vec![Folder {
+            name: "Office".into(),
+            apps: vec![0, 1],
+        }];
+        let hidden = vec!["hidden".into()];
+        let mut open = HashSet::new();
+        open.insert(0usize);
+        let mut view = view_of(&apps, &folders, &open);
+        view.hidden_app_ids = &hidden;
+        view.mode = ListMode::Folders;
+
+        let lines = plan(&view);
+        assert!(!lines.contains(&Line::FolderApp(0)));
+        assert!(lines.contains(&Line::FolderApp(1)));
+    }
+
+    #[test]
     fn a_letter_jump_finds_the_first_row_of_that_section() {
         let apps = vec![app("a", "Alpha"), app("b", "Beta"), app("c", "Bravo")];
         let open = HashSet::new();
@@ -825,6 +895,7 @@ mod tests {
             apps: &apps,
             most_used: most.as_slice(),
             recent: &[],
+            hidden_app_ids: &[],
             show_most_used: true,
             mode: ListMode::Folders,
             folders: &folders,

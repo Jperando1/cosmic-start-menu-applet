@@ -36,17 +36,18 @@ pub enum Claim {
 /// Blocks briefly on a background thread that keeps running for the life of
 /// the process: the connection has to stay alive to keep serving, and dropping
 /// it would release the name and let the next copy think it is the first.
-pub fn claim<I, P, F>(
+pub fn claim<I, P, F, M>(
     label: &'static str,
     name: &'static str,
     path: &'static str,
-    serve: impl FnOnce(mpsc::UnboundedSender<()>) -> I + Send + 'static,
+    serve: impl FnOnce(mpsc::UnboundedSender<M>) -> I + Send + 'static,
     poke: P,
-) -> (Claim, Option<mpsc::UnboundedReceiver<()>>)
+) -> (Claim, Option<mpsc::UnboundedReceiver<M>>)
 where
     I: zbus::object_server::Interface,
     P: FnOnce(zbus::Connection) -> F + Send + 'static,
     F: Future<Output = zbus::Result<()>>,
+    M: Send + 'static,
 {
     let (answer_tx, answer_rx) = std::sync::mpsc::channel();
     let (tx, rx) = mpsc::unbounded_channel();

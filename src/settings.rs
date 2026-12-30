@@ -18,6 +18,7 @@ pub struct Settings {
     config: Config,
     error: Option<String>,
     confirm_reset: bool,
+    apps: Vec<crate::apps::App>,
     /// Installed candidates per default-app slot, in `SLOTS` order. Names
     /// for the dropdown (with "Automatic" first) and ids side by side.
     slot_names: Vec<Vec<String>>,
@@ -58,13 +59,14 @@ pub enum Message {
     /// Pick a slot's app by dropdown index: 0 is "Automatic".
     SetDefaultApp(Slot, usize),
     ShowSlot(Slot, bool),
+    ShowApp(String),
     SetTileNames(bool),
     SetTileColors(bool),
     SetListMode(ListMode),
     SetRightSide(RightSide),
     AskReset(bool),
     Reset,
-    Present,
+    Present(Option<String>),
     Close,
 }
 
@@ -120,6 +122,7 @@ impl Application for Settings {
             config: Config::load(),
             error: None,
             confirm_reset: false,
+            apps,
             slot_names,
             slot_ids,
         };
@@ -186,6 +189,9 @@ impl Application for Settings {
             Message::ShowSlot(slot, on) => {
                 self.change(|c| c.system_panel.set_shown(slot, on));
             }
+            Message::ShowApp(id) => {
+                self.change(|c| c.set_app_hidden(&id, false));
+            }
             Message::SetTileNames(on) => {
                 self.change(|c| c.show_tile_names = on);
             }
@@ -207,9 +213,14 @@ impl Application for Settings {
                 let groups = Config::seeded(&installed, favorites.as_deref()).groups;
                 self.change(|c| c.groups = groups);
             }
-            Message::Present => {
+            Message::Present(activation_token) => {
                 // Raise the open window instead of opening a second one.
-                if let Some(id) = self.core.main_window_id() {
+                if let Some(activation_token) = activation_token {
+                    return cosmic::Task::done(cosmic::action::cosmic(
+                        cosmic::app::Action::Activate(activation_token),
+                    ));
+                } else if let Some(id) = self.core.main_window_id() {
+                    tracing::warn!("Settings present request did not include an activation token");
                     return cosmic::iced::window::gain_focus(id);
                 }
             }
@@ -226,7 +237,7 @@ impl Application for Settings {
                 receiver
                     .recv()
                     .await
-                    .map(|()| (Message::Present, Some(receiver)))
+                    .map(|token| (Message::Present(token), Some(receiver)))
             })
         })
     }
@@ -458,6 +469,44 @@ impl Application for Settings {
             );
         }
 
+        let mut hidden_app_entries: Vec<(String, String)> = self
+            .config
+            .hidden_app_ids
+            .iter()
+            .map(|id| {
+                let name = self
+                    .apps
+                    .iter()
+                    .find(|app| app.id == *id)
+                    .map_or_else(|| id.clone(), |app| app.name.clone());
+                (name, id.clone())
+            })
+            .collect();
+        hidden_app_entries.sort_by_key(|(name, _)| name.to_lowercase());
+        let hidden_app_rows: Element<'_, Message> = if hidden_app_entries.is_empty() {
+            text::caption(fl!("settings-hidden-apps-empty")).into()
+        } else {
+            let mut rows = column::with_capacity(hidden_app_entries.len()).spacing(space / 2);
+            for (name, id) in hidden_app_entries {
+                rows = rows.push(
+                    row::with_capacity(2)
+                        .spacing(space)
+                        .align_y(Alignment::Center)
+                        .push(text::body(name).width(Length::Fill))
+                        .push(
+                            button::standard(fl!("settings-show-app"))
+                                .on_press(Message::ShowApp(id)),
+                        ),
+                );
+            }
+            rows.into()
+        };
+        let hidden_apps = column::with_capacity(3)
+            .spacing(space / 2)
+            .push(text::title4(fl!("settings-hidden-apps")))
+            .push(text::caption(fl!("settings-hidden-apps-hint")))
+            .push(hidden_app_rows);
+
         let most_used = row::with_capacity(2)
             .align_y(Alignment::Center)
             .push(text::body(fl!("settings-most-used")).width(Length::Fill))
@@ -494,7 +543,7 @@ impl Application for Settings {
             None => text::caption(fl!("settings-saved")),
         };
 
-        let body = column::with_capacity(26)
+        let body = column::with_capacity(28)
             .spacing(space)
             .padding(space)
             .push(locked)
@@ -516,6 +565,8 @@ impl Application for Settings {
             .push(icon_pick)
             .push(divider::horizontal::default())
             .push(defaults)
+            .push(divider::horizontal::default())
+            .push(hidden_apps)
             .push(divider::horizontal::default())
             .push(most_used)
             .push(tile_names)
@@ -547,14 +598,14 @@ pub fn window_settings() -> cosmic::app::Settings {
 /// Spawn this binary with `--settings`. A separate process, because an
 /// applet is a layer-shell client and a normal window does not belong in its
 /// event loop.
-pub fn open_window() {
-    let Ok(executable) = std::env::current_exe() else {
-        tracing::error!("could not determine our own path; cannot open Settings");
-        return;
-    };
+pub fn open_window(activation_token: Option<&str>) -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|err| err.to_string())?;
     let mut command = std::process::Command::new(executable);
     command.arg("--settings");
-    if let Err(err) = crate::process::spawn_and_reap(command) {
-        tracing::error!("could not open Settings: {err}");
+    if let Some(token) = activation_token {
+        command.env("XDG_ACTIVATION_TOKEN", token);
     }
+    crate::process::spawn_and_reap(command)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }

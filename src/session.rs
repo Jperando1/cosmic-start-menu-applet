@@ -100,8 +100,16 @@ pub async fn run(p: Power) -> Result<(), String> {
 }
 
 /// Open COSMIC Settings, on `page` when given (e.g. `users`).
-pub fn open_settings_page(page: Option<&str>) -> Result<(), String> {
-    let mut cmd = host_command("cosmic-settings");
+pub fn open_settings_page(
+    page: Option<&str>,
+    activation_token: Option<&str>,
+) -> Result<(), String> {
+    let mut cmd = match activation_token {
+        Some(token) => {
+            crate::process::host_command_with_env("cosmic-settings", "XDG_ACTIVATION_TOKEN", token)
+        }
+        None => host_command("cosmic-settings"),
+    };
     if let Some(page) = page {
         cmd.arg(page);
     }

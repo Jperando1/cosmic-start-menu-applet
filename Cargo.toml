@@ -14,6 +14,7 @@ rust-version = "1.85"
 # moves, so an unpinned git dependency breaks without warning.
 libcosmic = { git = "https://github.com/pop-os/libcosmic", rev = "ef490df50b0a05a21c494c3f75737581bf0b39d9", default-features = false, features = [
     "applet",
+    "applet-token",
     "tokio",
     "wayland",
     "multi-window",
