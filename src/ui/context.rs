@@ -223,9 +223,30 @@ pub fn view<'a>(
                 fl!(key),
                 Message::AddTileFolder(group),
             ));
+            if !config.has_media_tile() && edit.picked.is_none() {
+                items.push(item(
+                    "audio-x-generic-symbolic",
+                    fl!("media-add"),
+                    Message::AddMediaTile(group),
+                ));
+            }
         }
         Target::Tile((g, t)) => {
             let tile = config.groups.get(g)?.tiles.get(t)?;
+            if tile.is_media() {
+                items.push(item(
+                    "user-trash-symbolic",
+                    fl!("media-remove"),
+                    Message::RemoveMediaTile((g, t)),
+                ));
+                return Some(
+                    container(column::with_children(items).spacing(1))
+                        .padding(6)
+                        .width(Length::Fixed(220.0))
+                        .class(menu_card())
+                        .into(),
+                );
+            }
             if tile.is_folder() {
                 items.push(item(
                     "document-edit-symbolic",

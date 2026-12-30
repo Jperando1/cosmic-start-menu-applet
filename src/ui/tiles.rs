@@ -11,7 +11,7 @@ use cosmic::iced::widget::{pin, stack};
 use cosmic::iced::{Alignment, Length, Point};
 use cosmic::widget::{
     button, column, container, divider, icon, mouse_area, popover, row, scrollable, text,
-    text_input, Space,
+    text_input, tooltip, Space,
 };
 use cosmic::Element;
 
@@ -22,7 +22,7 @@ use crate::fl;
 use crate::tile_layout;
 use crate::ui::{
     colored_tile_class, header_text, image_tile_class, menu_card, parse_hex, quiet_button,
-    selected_button, thin_scroll, tile_button_class, Spacing, SCROLL_GUTTER,
+    selected_button, thin_scroll, tile_button_class, tile_container_class, Spacing, SCROLL_GUTTER,
 };
 
 /// One grid cell. Small tiles are one cell, Medium 2×2, Wide 4×2. Every
@@ -329,6 +329,146 @@ fn tile<'a>(args: TileArgs<'a>) -> Element<'a, Message> {
         .into()
 }
 
+fn media_button<'a>(
+    state: Option<&crate::media::State>,
+    command: crate::media::Command,
+    icon_name: &'static str,
+    tooltip_text: String,
+    enabled: bool,
+) -> Element<'a, Message> {
+    let on_press = state
+        .filter(|_| enabled)
+        .map(|state| Message::MediaCommand(state.service.clone(), command));
+    let button = button::custom(icon::from_name(icon_name).size(16))
+        .class(quiet_button())
+        .padding([3, 5])
+        .on_press_maybe(on_press);
+    tooltip(button, text::body(tooltip_text), tooltip::Position::Top).into()
+}
+
+fn media_tile<'a>(
+    at: TileRef,
+    dims: (f32, f32),
+    finish: TileFinish,
+    edit: Edit,
+    focus: bool,
+    state: Option<&crate::media::State>,
+) -> Element<'a, Message> {
+    const ART_SIZE: f32 = 60.0;
+    let (width, height) = dims;
+    let art: Element<'a, Message> = match state.and_then(|media| media.art_path.as_deref()) {
+        Some(path) => {
+            let handle = crate::tileimage::masked(path, ART_SIZE, ART_SIZE, 10.0)
+                .unwrap_or_else(|| cosmic::widget::image::Handle::from_path(path));
+            cosmic::widget::image(handle)
+                .content_fit(cosmic::iced::ContentFit::Cover)
+                .width(Length::Fixed(ART_SIZE))
+                .height(Length::Fixed(ART_SIZE))
+                .into()
+        }
+        None => container(icon::from_name("audio-x-generic-symbolic").size(32))
+            .width(Length::Fixed(ART_SIZE))
+            .height(Length::Fixed(ART_SIZE))
+            .center(Length::Fill)
+            .into(),
+    };
+    let title = state
+        .and_then(|media| media.title.as_deref())
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| fl!("media-nothing-playing"));
+    let subtitle = state
+        .and_then(|media| {
+            media
+                .artist
+                .as_deref()
+                .filter(|artist| !artist.is_empty())
+                .or_else(|| media.album.as_deref().filter(|album| !album.is_empty()))
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if state.is_some() {
+                fl!("media-unknown-artist")
+            } else {
+                fl!("media-start-playback")
+            }
+        });
+    let controls = row::with_children(vec![
+        media_button(
+            state,
+            crate::media::Command::Previous,
+            "media-skip-backward-symbolic",
+            fl!("media-previous"),
+            state.is_some_and(|media| media.can_previous),
+        ),
+        media_button(
+            state,
+            crate::media::Command::PlayPause,
+            if state.is_some_and(|media| media.playing) {
+                "media-playback-pause-symbolic"
+            } else {
+                "media-playback-start-symbolic"
+            },
+            fl!("media-play-pause"),
+            state.is_some_and(|media| media.can_toggle),
+        ),
+        media_button(
+            state,
+            crate::media::Command::Next,
+            "media-skip-forward-symbolic",
+            fl!("media-next"),
+            state.is_some_and(|media| media.can_next),
+        ),
+    ])
+    .align_y(Alignment::Center);
+    let title = text::caption(title)
+        .font(cosmic::font::semibold())
+        .wrapping(cosmic::iced::widget::text::Wrapping::None)
+        .into();
+    let subtitle = text::caption(subtitle)
+        .wrapping(cosmic::iced::widget::text::Wrapping::None)
+        .into();
+    let details = if edit.on {
+        column::with_children(vec![title, subtitle]).spacing(2)
+    } else {
+        column::with_children(vec![
+            title,
+            subtitle,
+            Space::new().height(Length::Fill).into(),
+            controls.into(),
+        ])
+    }
+    .width(Length::Fill)
+    .height(Length::Fill);
+    let content = row::with_children(vec![art, details.into()])
+        .spacing(8)
+        .align_y(Alignment::Center);
+    let card = container(content)
+        .padding(6)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .clip(true)
+        .class(tile_container_class(
+            finish,
+            focus || edit.picked == Some(at),
+        ));
+    if edit.on {
+        button::custom(card)
+            .class(if edit.picked == Some(at) || focus {
+                selected_button()
+            } else {
+                tile_button_class(finish)
+            })
+            .padding(0)
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height))
+            .on_press(Message::TileClicked(at))
+            .into()
+    } else {
+        card.into()
+    }
+}
+
 fn folder_popup<'a>(name: &'a str, tiles: &'a [Tile], apps: &'a [App]) -> Element<'a, Message> {
     const COLUMNS: usize = 3;
     const CELL_HEIGHT: f32 = 76.0;
@@ -585,6 +725,7 @@ pub struct RightView<'a> {
     pub menu_visible: bool,
     /// The tile the pointer is currently over, if any.
     pub hover: Option<TileRef>,
+    pub media: Option<&'a crate::media::State>,
 }
 
 fn side_key(side: RightSide) -> &'static str {
@@ -732,6 +873,7 @@ pub fn view<'a>(
         radius,
         menu_visible,
         hover,
+        media,
     } = v;
     let cells = config.tile_cells();
     let width = Length::Fixed(column_width(spacing, cells));
@@ -788,6 +930,21 @@ pub fn view<'a>(
                 }))
                 .on_enter(Message::TileHover(Some(at_ref)))
                 .on_exit(Message::TileHover(None));
+                layer.push(pin(tile_el).x(at.0).y(at.1).into());
+                continue;
+            }
+            if t.is_media() {
+                let tile_el = mouse_area(media_tile(
+                    at_ref,
+                    dims,
+                    config.finish,
+                    edit,
+                    focus == Some(at_ref),
+                    media,
+                ))
+                .on_enter(Message::TileHover(Some(at_ref)))
+                .on_exit(Message::TileHover(None))
+                .on_right_press(Message::OpenContext(Target::Tile(at_ref)));
                 layer.push(pin(tile_el).x(at.0).y(at.1).into());
                 continue;
             }

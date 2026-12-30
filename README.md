@@ -108,6 +108,10 @@ Bind it to Super (`Super_L`). Press Super and the menu opens.
   tile first to create it with that app, or pick an app and tap an existing
   folder to move it inside.
   Right-click a folder to rename it or remove it while keeping its apps pinned.
+- **Media controls:** while editing, right-click blank space in a tile group
+  and choose **Add media controls**. The Wide tile controls the active
+  MPRIS-compatible player and shows its track details; local album artwork is
+  shown when available. Right-click the tile to remove it.
 - **Settings:** open the menu and click on the **Start Menu Settings** icon on 
   the left rail. You can also run `cosmic-start-menu-applet --settings`.
 

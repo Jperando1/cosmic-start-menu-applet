@@ -14,6 +14,7 @@ mod instance;
 mod keynav;
 mod launch;
 mod launcher;
+mod media;
 mod motion;
 mod process;
 mod remote;

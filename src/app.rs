@@ -133,7 +133,6 @@ impl Fade {
         fade.is_none_or(|f| f.motion.phase() == crate::motion::Phase::Closing)
     }
 }
-
 /// How long after closing itself for losing the keyboard the menu ignores a
 /// toggle.
 ///
@@ -413,6 +412,7 @@ pub struct App {
     renaming: Option<(TileRef, TileField, String)>,
     /// The launcher's results for the current query, beyond apps.
     found: Vec<crate::launcher::Item>,
+    media: Option<crate::media::State>,
     /// A first tick after opening or changing pictures primes the GIF cache.
     anim_probe: bool,
     /// The one keyboard highlight, in one of the three zones. `None` means
@@ -622,6 +622,9 @@ pub enum Message {
     Launch(usize),
     /// A tile, which knows its app by id rather than list position.
     LaunchId(String),
+    /// The media tile's MPRIS state or transport controls.
+    MediaUpdated(Option<crate::media::State>),
+    MediaCommand(String, crate::media::Command),
     LetterGrid(bool),
     PowerMenu(bool),
     Power(Power),
@@ -673,6 +676,8 @@ pub enum Message {
     DropNew,
     AddGroup,
     AddTileFolder(usize),
+    AddMediaTile(usize),
+    RemoveMediaTile(TileRef),
     RemoveTileFolder(TileRef),
     RenameGroup(usize, String),
     RemoveGroup(usize),
@@ -1764,12 +1769,26 @@ impl App {
                     .groups
                     .get(at.0)
                     .and_then(|g| g.tiles.get(at.1))
-                    .map(|t| (t.is_folder(), t.app_id().map(str::to_owned)))
+                    .map(|t| (t.is_folder(), t.app_id().map(str::to_owned), t.is_media()))
                 {
-                    Some((true, _)) => self.update(Message::ToggleTileFolder(at)),
-                    Some((false, Some(id))) => self.update(Message::LaunchId(id)),
+                    Some((true, _, _)) => self.update(Message::ToggleTileFolder(at)),
+                    Some((false, Some(id), _)) => self.update(Message::LaunchId(id)),
+                    Some((false, None, true)) => {
+                        let service = self
+                            .media
+                            .as_ref()
+                            .filter(|media| media.can_toggle)
+                            .map(|media| media.service.clone());
+                        match service {
+                            Some(service) => self.update(Message::MediaCommand(
+                                service,
+                                crate::media::Command::PlayPause,
+                            )),
+                            None => Task::none(),
+                        }
+                    }
                     None => Task::none(),
-                    Some((false, None)) => Task::none(),
+                    Some((false, None, false)) => Task::none(),
                 }
             }
             Zone::Rail => {
@@ -2008,6 +2027,7 @@ impl Application for App {
             avatar: Avatar::default(),
             renaming: None,
             found: Vec::new(),
+            media: None,
             anim_probe: true,
             nav: None,
             list_offset: 0.0,
@@ -2575,6 +2595,20 @@ impl Application for App {
                 self.anim_probe = false;
                 Task::none()
             }
+            Message::MediaUpdated(media) => {
+                self.media = media;
+                Task::none()
+            }
+            Message::MediaCommand(service, command) => Task::perform(
+                crate::media::control(service, command),
+                |result| match result {
+                    Ok(()) => cosmic::action::none(),
+                    Err(error) => cosmic::action::app(Message::ShowError(fl!(
+                        "media-control-failed",
+                        error = error
+                    ))),
+                },
+            ),
             Message::TileNumber(n) => {
                 let installed: std::collections::HashSet<&str> =
                     self.apps.iter().map(|a| a.id.as_str()).collect();
@@ -2716,6 +2750,15 @@ impl Application for App {
                     })
                 }
             }
+            Message::AddMediaTile(group) => self.edit(move |c| {
+                c.add_media_tile(group);
+            }),
+            Message::RemoveMediaTile(at) => {
+                self.media = None;
+                self.edit(move |c| {
+                    c.remove_media_tile(at);
+                })
+            }
             Message::RemoveTileFolder(at) => self.edit(move |c| {
                 c.remove_folder(at);
             }),
@@ -2852,6 +2895,35 @@ impl Application for App {
         // the first view after opening or changing pictures time to fill the
         // GIF cache before idle ticks are disabled.
         let mut subscriptions = vec![remote, focus];
+        if self.config.has_media_tile() {
+            subscriptions.push(Subscription::run_with((), |()| {
+                futures::stream::unfold(
+                    None,
+                    |connection: Option<zbus::Connection>| async move {
+                        let connection = match connection {
+                            Some(connection) => connection,
+                            None => match zbus::Connection::session().await {
+                                Ok(connection) => connection,
+                                Err(error) => {
+                                    tracing::debug!(%error, "could not connect to session bus for MPRIS");
+                                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                                    return Some((Message::MediaUpdated(None), None));
+                                }
+                            },
+                        };
+                        let media = match crate::media::current(&connection).await {
+                            Ok(media) => media,
+                            Err(error) => {
+                                tracing::debug!(%error, "could not query MPRIS players");
+                                None
+                            }
+                        };
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        Some((Message::MediaUpdated(media), Some(connection)))
+                    },
+                )
+            }));
+        }
         if self.should_tick_animations() {
             subscriptions.push(
                 cosmic::iced::time::every(std::time::Duration::from_millis(33))
@@ -3057,6 +3129,7 @@ impl Application for App {
                         radius: ui::tile_radius(self.core.system_theme()),
                         menu_visible: self.revealed && self.closing.is_none(),
                         hover: self.hover,
+                        media: self.media.as_ref(),
                     },
                     |at, motion| self.tile_elapsed(at, motion),
                 ),

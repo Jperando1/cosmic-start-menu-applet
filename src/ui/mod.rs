@@ -454,6 +454,31 @@ pub fn tile_button_class(finish: TileFinish) -> button::ButtonClass {
     }
 }
 
+/// A tile-sized surface for content tiles that contain their own controls.
+pub fn tile_container_class(
+    finish: TileFinish,
+    focused: bool,
+) -> cosmic::theme::Container<'static> {
+    cosmic::theme::Container::Custom(Box::new(move |theme| {
+        let fill = theme_tile_color(theme);
+        let (background, edge) = finish_paint(theme, finish, fill);
+        let mut border = tile_border(theme, edge);
+        if focused {
+            border.width = 2.0;
+            border.color = Color::from(theme.cosmic().accent.base);
+        }
+        let foreground =
+            (finish == TileFinish::Accent).then(|| Color::from(theme.cosmic().on_accent_color()));
+        cosmic::widget::container::Style {
+            background: background.map(Background::Color),
+            text_color: foreground,
+            icon_color: foreground,
+            border,
+            ..Default::default()
+        }
+    }))
+}
+
 /// No fill at rest, the card component's washes under the pointer. Used for
 /// list rows, rail buttons and menu items. `Transparent` is no good: it zeroes
 /// the text colour rather than leaving it alone.

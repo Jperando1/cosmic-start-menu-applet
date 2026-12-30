@@ -31,6 +31,7 @@ pub enum TileFinish {
 
 /// Reserved `Tile::color` value for a theme-adaptive neutral tile fill.
 pub const THEME_TILE_COLOR: &str = "@theme";
+pub const MEDIA_SOURCE: &str = "media";
 
 /// How the middle column organises apps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -200,7 +201,7 @@ pub struct Tile {
     /// A picture drawn as the tile's background, by path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
-    /// Live-tile content source. Reserved for v2: parsed and preserved, never drawn.
+    /// Built-in live-tile content source, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     /// How the picture plays when it is a GIF. Still pictures ignore this.
@@ -243,6 +244,20 @@ impl Tile {
         }
     }
 
+    pub fn media() -> Self {
+        Self {
+            app: None,
+            folder: None,
+            size: TileSize::Wide,
+            label: None,
+            color: None,
+            image: None,
+            source: Some(MEDIA_SOURCE.into()),
+            motion: crate::tilemotion::Motion::default(),
+            icon_over_image: false,
+        }
+    }
+
     pub fn app_id(&self) -> Option<&str> {
         self.app.as_deref()
     }
@@ -253,6 +268,10 @@ impl Tile {
 
     pub fn is_folder(&self) -> bool {
         self.folder.is_some()
+    }
+
+    pub fn is_media(&self) -> bool {
+        self.app.is_none() && !self.is_folder() && self.source.as_deref() == Some(MEDIA_SOURCE)
     }
 }
 
@@ -664,6 +683,34 @@ impl Config {
         Some(at)
     }
 
+    pub fn has_media_tile(&self) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.tiles.iter().any(Tile::is_media))
+    }
+
+    pub fn add_media_tile(&mut self, group: usize) -> bool {
+        if self.has_media_tile() {
+            return false;
+        }
+        let Some(group) = self.groups.get_mut(group) else {
+            return false;
+        };
+        group.tiles.push(Tile::media());
+        true
+    }
+
+    pub fn remove_media_tile(&mut self, at: TileRef) -> bool {
+        let Some(tiles) = self.groups.get_mut(at.0).map(|group| &mut group.tiles) else {
+            return false;
+        };
+        if !tiles.get(at.1).is_some_and(Tile::is_media) {
+            return false;
+        }
+        tiles.remove(at.1);
+        true
+    }
+
     /// Move an app tile into a new folder appended to `group`.
     pub fn make_folder_with_tile(&mut self, at: TileRef, group: usize, name: String) -> bool {
         if group >= self.groups.len() {
@@ -811,7 +858,9 @@ impl Config {
                     .iter()
                     .enumerate()
                     .filter(|(_, t)| {
-                        t.is_folder() || t.app_id().is_some_and(|app| installed.contains(app))
+                        t.is_folder()
+                            || t.is_media()
+                            || t.app_id().is_some_and(|app| installed.contains(app))
                     })
                     .collect()
             })
@@ -1251,6 +1300,26 @@ mod tests {
         assert_eq!(c.visible_tiles(at.0, &none_installed).len(), 1);
         c.groups[at.0].tiles[at.1].folder = Some(vec![Tile::medium("missing")]);
         assert_eq!(c.visible_tiles(at.0, &none_installed).len(), 1);
+    }
+
+    #[test]
+    fn media_tile_is_wide_visible_and_added_only_once() {
+        let mut c = Config::default();
+        let group = c.add_group("Pinned".into());
+
+        assert!(c.add_media_tile(group));
+        assert!(!c.add_media_tile(group));
+        assert!(c.has_media_tile());
+        let tile = &c.groups[group].tiles[0];
+        assert!(tile.is_media());
+        assert_eq!(tile.size, TileSize::Wide);
+        let visible = c.visible_tiles(group, &HashSet::new());
+        assert_eq!(visible.len(), 1);
+        assert!(visible[0].1.is_media());
+
+        assert!(c.remove_media_tile((group, 0)));
+        assert!(!c.has_media_tile());
+        assert!(!c.remove_media_tile((group, 0)));
     }
 
     #[test]
