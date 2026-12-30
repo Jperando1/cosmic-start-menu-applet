@@ -552,6 +552,8 @@ pub enum Message {
     Launcher(crate::launcher::Reply),
     /// Run one of the launcher's results.
     LauncherActivate(u32),
+    /// Launch a hidden COSMIC Settings submenu matched by search.
+    LaunchSettingsPage(std::path::PathBuf),
     /// Start renaming a tile (from its right-click menu).
     RenameTile(TileRef),
     /// Start typing a picture path for a tile (from its right-click menu).
@@ -1056,7 +1058,10 @@ impl App {
         // From wherever it is now: a menu still fading in turns round.
         let motion = match self.fade {
             Some(fade) if fade.surface == id => fade.motion.reversed(),
-            _ => crate::motion::Motion::closing(),
+            _ => crate::motion::Motion::closing(
+                crate::motion::duration_from_ms(self.config.open_animation_ms),
+                crate::motion::duration_from_ms(self.config.close_animation_ms),
+            ),
         };
         self.closing = Some(id);
         self.fade = Some(Fade {
@@ -1919,7 +1924,10 @@ impl Application for App {
                 self.anim_start = Some(std::time::Instant::now());
                 self.fade = Some(Fade {
                     surface: id,
-                    motion: crate::motion::Motion::opening(),
+                    motion: crate::motion::Motion::opening(
+                        crate::motion::duration_from_ms(self.config.open_animation_ms),
+                        crate::motion::duration_from_ms(self.config.close_animation_ms),
+                    ),
                     last: None,
                     offset: crate::motion::SLIDE_PX,
                     frosted: false,
@@ -2230,6 +2238,21 @@ impl Application for App {
                 crate::launcher::activate(id);
                 Task::none()
             }
+            Message::LaunchSettingsPage(path) => {
+                match crate::apps::load_cosmic_settings_entry(&path) {
+                    Ok(app) => {
+                        let close = self.close_popup();
+                        let launch =
+                            Task::perform(crate::launch::app(app), |()| cosmic::action::none());
+                        Task::batch([close, launch])
+                    }
+                    Err(e) => {
+                        tracing::warn!("could not launch COSMIC Settings submenu: {e}");
+                        self.error = Some(e);
+                        Task::none()
+                    }
+                }
+            }
             Message::KeyPress(key) => self.on_key(key),
             Message::Letter(c) => {
                 // Only once the highlight has reached the list: while the
@@ -2276,9 +2299,10 @@ impl Application for App {
                 let hits = crate::search::rank(&self.apps, &self.query);
                 match pick(hits.len(), self.found.len(), self.selected) {
                     Some(Pick::App(n)) => self.update(Message::Launch(hits[n])),
-                    Some(Pick::Found(n)) => {
-                        self.update(Message::LauncherActivate(self.found[n].id))
-                    }
+                    Some(Pick::Found(n)) => match &self.found[n].settings_path {
+                        Some(path) => self.update(Message::LaunchSettingsPage(path.clone())),
+                        None => self.update(Message::LauncherActivate(self.found[n].id)),
+                    },
                     None => Task::none(),
                 }
             }
@@ -2786,6 +2810,11 @@ impl Application for App {
         // The pointer is tracked over the same box the menu is positioned
         // in, so the menu opens exactly where the right-click was.
         let tracked = mouse_area(body).on_move(Message::Pointer);
+        let tracked = if self.context.is_some() {
+            tracked.on_press(Message::CloseContext)
+        } else {
+            tracked
+        };
         let mut with_menu = popover(tracked).on_close(Message::CloseContext);
         if let Some(ctx) = &self.context {
             if let Some(menu) = ui::context::view(ctx, &self.apps, &self.config, &self.favs) {

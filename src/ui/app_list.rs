@@ -640,7 +640,10 @@ fn found_row<'a>(item: &'a Item, selected: bool) -> Element<'a, Message> {
         .padding([0, ROW_GUTTER])
         .width(Length::Fill)
         .height(Length::Fixed(height))
-        .on_press(Message::LauncherActivate(item.id))
+        .on_press(match &item.settings_path {
+            Some(path) => Message::LaunchSettingsPage(path.clone()),
+            None => Message::LauncherActivate(item.id),
+        })
         .into()
 }
 

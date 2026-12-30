@@ -10,10 +10,12 @@
 //! If `pop-launcher` is missing or dies, search still finds apps; the extra
 //! sections are simply empty until the next keystroke starts a fresh one.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Mutex, OnceLock};
 
+use cosmic::desktop::fde;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
@@ -26,14 +28,16 @@ pub enum Section {
     Commands,
     Web,
     Sound,
+    Settings,
     Other,
 }
 
 impl Section {
     /// Plugins mark each result with their own icon, which is the only thing
     /// that says which plugin it came from. `None` means an app: skip it.
-    fn of(category_icon: Option<&str>) -> Option<Section> {
+    fn of(category_icon: Option<&str>, cosmic_settings: bool) -> Option<Section> {
         Some(match category_icon? {
+            "new-window-symbolic" if cosmic_settings => Section::Settings,
             "new-window-symbolic" => return None,
             "focus-windows-symbolic" => Section::Windows,
             "x-office-spreadsheet" | "accessories-calculator" => Section::Calculator,
@@ -53,6 +57,7 @@ impl Section {
             Section::Commands => "search-commands",
             Section::Web => "search-web",
             Section::Sound => "search-sound",
+            Section::Settings => "search-settings",
             Section::Other => "search-other",
         }
     }
@@ -66,6 +71,9 @@ pub struct Item {
     pub description: String,
     pub icon: Option<String>,
     pub section: Section,
+    /// Present for a COSMIC Settings submenu, whose hidden desktop entry is
+    /// not included in the menu's ordinary application index.
+    pub settings_path: Option<std::path::PathBuf>,
 }
 
 /// What the launcher sent back.
@@ -86,9 +94,9 @@ enum Icon {
 }
 
 impl Icon {
-    fn name(self) -> String {
+    fn name(&self) -> String {
         match self {
-            Icon::Name(n) => n,
+            Icon::Name(n) => n.clone(),
             // `text/plain` is drawn by the icon named `text-plain`.
             Icon::Mime(m) => m.replace('/', "-"),
         }
@@ -111,9 +119,16 @@ enum RawReply {
     Fill(String),
 }
 
-/// One line from the launcher. Lines the menu has no use for (desktop
-/// entries, context menus) are `None`.
+/// One line from the launcher. Ordinary desktop entries and context menus
+/// are `None`; COSMIC Settings submenus are matched against local entries.
 pub fn parse(line: &str) -> Option<Reply> {
+    parse_with_settings(line, cosmic_settings_entries())
+}
+
+fn parse_with_settings(
+    line: &str,
+    settings_entries: &HashMap<(String, String), std::path::PathBuf>,
+) -> Option<Reply> {
     let line = line.trim();
     if line == "\"Close\"" {
         return Some(Reply::Close);
@@ -124,13 +139,16 @@ pub fn parse(line: &str) -> Option<Reply> {
             let mut items: Vec<Item> = raw
                 .into_iter()
                 .filter_map(|r| {
-                    let category = r.category_icon.map(Icon::name);
+                    let category = r.category_icon.as_ref().map(Icon::name);
+                    let settings_path =
+                        settings_entry_path(&r, category.as_deref(), settings_entries);
                     Some(Item {
-                        section: Section::of(category.as_deref())?,
+                        section: Section::of(category.as_deref(), settings_path.is_some())?,
                         id: r.id,
                         name: r.name,
                         description: r.description,
-                        icon: r.icon.map(Icon::name),
+                        icon: r.icon.as_ref().map(Icon::name),
+                        settings_path,
                     })
                 })
                 .collect();
@@ -139,6 +157,41 @@ pub fn parse(line: &str) -> Option<Reply> {
             Some(Reply::Results(items))
         }
     }
+}
+
+fn settings_entry_path(
+    item: &RawItem,
+    category: Option<&str>,
+    entries: &HashMap<(String, String), std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    if category != Some("new-window-symbolic") {
+        return None;
+    }
+    let icon = item.icon.as_ref()?.name();
+    entries.get(&(item.name.clone(), icon)).cloned()
+}
+
+fn cosmic_settings_entries() -> &'static HashMap<(String, String), std::path::PathBuf> {
+    static ENTRIES: OnceLock<HashMap<(String, String), std::path::PathBuf>> = OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        let locales = fde::get_languages_from_env();
+        let mut entries = HashMap::new();
+        for path in fde::Iter::new(fde::default_paths()) {
+            let Ok(entry) = fde::DesktopEntry::from_path(path, Some(&locales)) else {
+                continue;
+            };
+            if !entry.id().starts_with("com.system76.CosmicSettings.") {
+                continue;
+            }
+            let (Some(name), Some(icon)) = (entry.name(&locales), entry.icon()) else {
+                continue;
+            };
+            entries
+                .entry((name.to_string(), icon.to_string()))
+                .or_insert(entry.path);
+        }
+        entries
+    })
 }
 
 struct Service {
@@ -295,6 +348,29 @@ mod tests {
         };
         assert_eq!(items[0].section, Section::Calculator);
         assert_eq!(items[0].name, "84");
+    }
+
+    #[test]
+    fn cosmic_settings_entries_are_exempt_from_the_desktop_entry_filter() {
+        let path = std::path::PathBuf::from(
+            "/usr/share/applications/com.system76.CosmicSettings.Displays.desktop",
+        );
+        let entries = HashMap::from([(
+            ("Displays".into(), "preferences-displays".into()),
+            path.clone(),
+        )]);
+        let line = r#"{"Update":[
+            {"id":1,"name":"Chromium","icon":{"Name":"chromium"},"category_icon":{"Name":"new-window-symbolic"}},
+            {"id":2,"name":"Displays","description":"System - Manage display settings.","icon":{"Name":"preferences-displays"},"category_icon":{"Name":"new-window-symbolic"}}
+        ]}"#
+            .replace('\n', "");
+        let Some(Reply::Results(items)) = parse_with_settings(&line, &entries) else {
+            panic!("not results");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "Displays");
+        assert_eq!(items[0].section, Section::Settings);
+        assert_eq!(items[0].settings_path.as_ref(), Some(&path));
     }
 
     #[test]

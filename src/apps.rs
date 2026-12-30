@@ -148,6 +148,23 @@ fn from_entry(de: &fde::DesktopEntry, locales: &[String]) -> App {
     }
 }
 
+pub fn load_cosmic_settings_entry(path: &std::path::Path) -> Result<App, String> {
+    let locales = locales();
+    let entry = fde::DesktopEntry::from_path(path.to_path_buf(), Some(&locales))
+        .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    if !entry.id().starts_with("com.system76.CosmicSettings.") {
+        return Err(format!(
+            "{} is not a COSMIC Settings submenu",
+            path.display()
+        ));
+    }
+    let app = from_entry(&entry, &locales);
+    if app.exec.is_none() {
+        return Err(format!("{} has no launch command", path.display()));
+    }
+    Ok(app)
+}
+
 /// Main desktop-entry categories, in priority order: an app in both Utility
 /// and Development is filed under Development.
 const MAIN: &[(&str, &str)] = &[
@@ -307,6 +324,26 @@ mod tests {
         assert_eq!(a.generic_name.as_deref(), Some("Web Browser"));
         assert_eq!(a.keywords, ["internet", "www"]);
         assert_eq!(a.actions[0].name, "New Private Window");
+    }
+
+    #[test]
+    fn loads_only_cosmic_settings_submenu_entries_for_search_activation() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d
+            .path()
+            .join("com.system76.CosmicSettings.Displays.desktop");
+        entry(
+            d.path(),
+            "com.system76.CosmicSettings.Displays",
+            "Name=Displays\nIcon=preferences-displays\nExec=cosmic-settings displays\nNoDisplay=true",
+        );
+        let app = load_cosmic_settings_entry(&path).unwrap();
+        assert_eq!(app.id, "com.system76.CosmicSettings.Displays");
+        assert_eq!(app.exec.as_deref(), Some("cosmic-settings displays"));
+
+        let ordinary = d.path().join("ordinary.desktop");
+        entry(d.path(), "ordinary", "Name=Ordinary\nExec=ordinary");
+        assert!(load_cosmic_settings_entry(&ordinary).is_err());
     }
 
     #[test]

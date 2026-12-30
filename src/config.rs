@@ -251,6 +251,9 @@ pub struct Config {
     /// Icon name for the panel button.
     pub panel_icon: String,
     pub menu_position: MenuPosition,
+    /// Open and close transition durations in milliseconds.
+    pub open_animation_ms: u16,
+    pub close_animation_ms: u16,
     pub search: Search,
     pub system_panel: SystemPanel,
     #[serde(rename = "group")]
@@ -270,6 +273,8 @@ impl Default for Config {
             tile_columns: 3,
             panel_icon: "start-here-symbolic".into(),
             menu_position: MenuPosition::default(),
+            open_animation_ms: crate::motion::DEFAULT_OPEN_MS,
+            close_animation_ms: crate::motion::DEFAULT_CLOSE_MS,
             search: Search::default(),
             system_panel: SystemPanel::default(),
             groups: Vec::new(),
@@ -297,6 +302,7 @@ const HEADER: &str = "\
 # `tile_columns` is how many Medium tiles fit across a group: 2 or 3.
 # `panel_icon` is any installed icon name. `menu_position` places the
 # Super-key menu: corner | top | centre. `[search]` toggles result sections.
+# `open_animation_ms` and `close_animation_ms` set transition durations (0–500).
 # `locked` hides the menu's own view switches; use the Settings window.
 # `[system_panel]` picks the rail's default apps (desktop ids) and which
 # of the browser / files / terminal / task-manager shortcuts are shown.
@@ -556,6 +562,7 @@ impl Config {
             S::Files => self.search.files,
             S::Commands => self.search.commands,
             S::Web => self.search.web,
+            S::Settings => true,
             // No toggles for the rare ones; showing them is the safe side.
             S::Sound | S::Other => true,
         }
@@ -806,6 +813,22 @@ mod tests {
             (c.list_mode, c.right_side, c.finish),
             (ListMode::Folders, RightSide::Recent, TileFinish::Accent)
         );
+    }
+
+    #[test]
+    fn animation_durations_default_for_old_configs_and_round_trip() {
+        let old: Config = toml::from_str("finish = \"solid\"").unwrap();
+        assert_eq!(old.open_animation_ms, crate::motion::DEFAULT_OPEN_MS);
+        assert_eq!(old.close_animation_ms, crate::motion::DEFAULT_CLOSE_MS);
+
+        let config = Config {
+            open_animation_ms: 120,
+            close_animation_ms: 230,
+            ..Config::default()
+        };
+        let decoded: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(decoded.open_animation_ms, 120);
+        assert_eq!(decoded.close_animation_ms, 230);
     }
 
     #[test]

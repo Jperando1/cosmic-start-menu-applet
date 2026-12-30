@@ -88,7 +88,8 @@ Bind it to Super (`Super_L`). Press Super and the menu opens.
   "add to favourites" / app actions.
 - **Edit a tile group:** right-click a tile and choose **Edit**. Tap a tile
   to pick it up and tap where it should go.
-- **Settings:** right-click the panel button, or click the gear in the rail.
+- **Settings:** open the menu and choose **Start Menu Settings** at the bottom
+  of the app list. You can also run `cosmic-start-menu-applet --settings`.
 
 ## Config
 

@@ -1,6 +1,6 @@
-//! The Settings window: `cosmic-start-menu-applet --settings`, opened by
-//! right-clicking the panel button. Every change is saved at once; the menu
-//! re-reads the config each time it opens.
+//! The Settings window: `cosmic-start-menu-applet --settings`, opened from
+//! the app list or command line. Changes are saved as made; animation sliders
+//! save when released. The menu re-reads the config each time it opens.
 
 use cosmic::app::{Core, Task};
 use cosmic::iced::{Alignment, Length, Subscription};
@@ -49,6 +49,9 @@ pub enum Message {
     SetMostUsed(bool),
     SetColumns(u8),
     SetPosition(MenuPosition),
+    PreviewOpenAnimation(u16),
+    PreviewCloseAnimation(u16),
+    SaveAnimation,
     SetSearch(Search),
     SetIcon(String),
     SetLocked(bool),
@@ -138,6 +141,26 @@ impl Application for Settings {
             }
             Message::SetPosition(p) => {
                 self.change(|c| c.menu_position = p);
+            }
+            Message::PreviewOpenAnimation(milliseconds) => {
+                self.config.open_animation_ms = milliseconds;
+            }
+            Message::PreviewCloseAnimation(milliseconds) => {
+                self.config.close_animation_ms = milliseconds;
+            }
+            Message::SaveAnimation => {
+                let open = self
+                    .config
+                    .open_animation_ms
+                    .min(crate::motion::MAX_ANIMATION_MS);
+                let close = self
+                    .config
+                    .close_animation_ms
+                    .min(crate::motion::MAX_ANIMATION_MS);
+                self.change(|c| {
+                    c.open_animation_ms = open;
+                    c.close_animation_ms = close;
+                });
             }
             Message::SetSearch(search) => {
                 self.change(|c| c.search = search);
@@ -257,6 +280,63 @@ impl Application for Settings {
             ));
         }
         position = position.push(text::caption(fl!("settings-position-hint")));
+
+        let open_ms = self
+            .config
+            .open_animation_ms
+            .min(crate::motion::MAX_ANIMATION_MS);
+        let close_ms = self
+            .config
+            .close_animation_ms
+            .min(crate::motion::MAX_ANIMATION_MS);
+        let animation = column::with_capacity(4)
+            .spacing(space / 2)
+            .push(text::title4(fl!("settings-animation")))
+            .push(text::caption(fl!("settings-animation-hint")))
+            .push(
+                row::with_capacity(3)
+                    .spacing(space / 2)
+                    .align_y(Alignment::Center)
+                    .push(text::body(fl!("settings-animation-open")).width(Length::Fixed(92.0)))
+                    .push(
+                        cosmic::widget::slider(
+                            0u16..=crate::motion::MAX_ANIMATION_MS,
+                            open_ms,
+                            Message::PreviewOpenAnimation,
+                        )
+                        .step(10u16)
+                        .on_release(Message::SaveAnimation),
+                    )
+                    .push(
+                        text::body(fl!(
+                            "settings-animation-ms",
+                            milliseconds = open_ms.to_string()
+                        ))
+                        .width(Length::Fixed(56.0)),
+                    ),
+            )
+            .push(
+                row::with_capacity(3)
+                    .spacing(space / 2)
+                    .align_y(Alignment::Center)
+                    .push(text::body(fl!("settings-animation-close")).width(Length::Fixed(92.0)))
+                    .push(
+                        cosmic::widget::slider(
+                            0u16..=crate::motion::MAX_ANIMATION_MS,
+                            close_ms,
+                            Message::PreviewCloseAnimation,
+                        )
+                        .step(10u16)
+                        .on_release(Message::SaveAnimation),
+                    )
+                    .push(
+                        text::body(fl!(
+                            "settings-animation-ms",
+                            milliseconds = close_ms.to_string()
+                        ))
+                        .width(Length::Fixed(56.0)),
+                    ),
+            );
 
         let search = self.config.search;
         let mut sections = column::with_capacity(6)
@@ -414,7 +494,7 @@ impl Application for Settings {
             None => text::caption(fl!("settings-saved")),
         };
 
-        let body = column::with_capacity(24)
+        let body = column::with_capacity(26)
             .spacing(space)
             .padding(space)
             .push(locked)
@@ -428,6 +508,8 @@ impl Application for Settings {
             .push(columns)
             .push(divider::horizontal::default())
             .push(position)
+            .push(divider::horizontal::default())
+            .push(animation)
             .push(divider::horizontal::default())
             .push(sections)
             .push(divider::horizontal::default())

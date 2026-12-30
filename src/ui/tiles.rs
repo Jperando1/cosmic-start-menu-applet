@@ -584,8 +584,7 @@ pub fn view<'a>(
                 .map(|_| elapsed_for((g, *ti), t.motion))
                 .unwrap_or_default();
             let at_ref = (g, *ti);
-            let app_id = app.id.clone();
-            let tile_el = pin(tile(TileArgs {
+            let tile_el = mouse_area(tile(TileArgs {
                 at: at_ref,
                 app,
                 name,
@@ -614,15 +613,9 @@ pub fn view<'a>(
                 renaming: draft,
                 focus: is_focus,
             }))
-            .x(at.0)
-            .y(at.1);
-            let _ = app_id;
-            layer.push(
-                mouse_area(tile_el)
-                    .on_enter(Message::TileHover(Some(at_ref)))
-                    .on_exit(Message::TileHover(None))
-                    .into(),
-            );
+            .on_enter(Message::TileHover(Some(at_ref)))
+            .on_exit(Message::TileHover(None));
+            layer.push(pin(tile_el).x(at.0).y(at.1).into());
         }
         groups = groups.push(heading(g, &group.name, spacing, edit));
         if visible.is_empty() {
