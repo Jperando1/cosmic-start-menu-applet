@@ -1,5 +1,11 @@
 # Start Menu for COSMIC
 
+This fork adds new features including tile folders, more tile theming options, searchable settings, US/UK English localization (favorite vs favourite, color vs colour) and various bugfixes, especially related to the tile system. These changes were tested on Pop!_OS 26.04 LTS, so some features may not behave as expected on other distros. I think nearly all relavent functionality of the Windows 10 start menu has been implemented.
+
+Known issue: When using a monitor with fractional scaling enabled with frosted/glassy rounded windows, 
+some transparent pixels appear on the corners. This may be an upstream Cosmic issue. It is usually not
+very noticeable (See screenshots).
+
 A Windows 10-style Start menu for the [COSMIC desktop](https://system76.com/cosmic),
 built as a panel applet. Styled entirely by COSMIC's own Appearance settings —
 light and dark mode, accent colour, roundness and frosted glass all follow
@@ -9,6 +15,9 @@ what you've set.
 occasionally gain a new field.
 
 ![Start menu](docs/screenshot.png)
+
+**Fork Changes:**
+![Tile folders](docs/FolderOpened.png)
 
 A short demo (search, keyboard navigation, animated tile) is in
 [`docs/demo.mp4`](docs/demo.mp4).
@@ -27,6 +36,8 @@ A short demo (search, keyboard navigation, animated tile) is in
   COSMIC's App Library.
 - **Tiles with brand colours.** Each tile picks its own fill from the app's
   icon, like a Windows live tile. Turn it off in Settings.
+- **Tile folders with contained app icon.** App folders can be created in
+  tile-edit mode where the first 4 added apps will show as the folder tile.
 - **Picture and GIF tiles.** Point a tile at an image or an animated GIF.
   Right-click a tile for motion options: loop, play once, or only animate
   while highlighted. The icon is hidden by default when a picture is set.
@@ -83,7 +94,8 @@ Bind it to Super (`Super_L`). Press Super and the menu opens.
 ## Using it
 
 - **Open:** click the panel button, or press Super.
-- **Search:** just start typing.
+- **Search:** just start typing. For web searches, if enabled, prefix 
+  the search with "gs" or "google"
 - **Right-click an app** in the list for pin / "add to favourites" / app
   actions. Right-click a tile to unpin or rename it.
 - **Edit a tile group:** choose **Edit** above the tiles. While editing,
@@ -96,8 +108,8 @@ Bind it to Super (`Super_L`). Press Super and the menu opens.
   tile first to create it with that app, or pick an app and tap an existing
   folder to move it inside.
   Right-click a folder to rename it or remove it while keeping its apps pinned.
-- **Settings:** open the menu and choose **Start Menu Settings** at the bottom
-  of the app list. You can also run `cosmic-start-menu-applet --settings`.
+- **Settings:** open the menu and click on the **Start Menu Settings** icon on 
+  the left rail. You can also run `cosmic-start-menu-applet --settings`.
 
 ## Config
 
