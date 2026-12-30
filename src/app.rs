@@ -3142,13 +3142,28 @@ impl Application for App {
         let icon_size = self.core.applet.suggested_size(true);
         let icon_width = f32::from(icon_size.0) * 1.5;
         let icon_height = f32::from(icon_size.1) * 1.5;
-        let panel_icon = cosmic::widget::icon::from_name(self.config.panel_icon.as_str())
-            .symbolic(true)
-            .size(icon_size.0)
-            .icon()
-            .width(Length::Fixed(icon_width))
-            .height(Length::Fixed(icon_height))
-            .content_fit(cosmic::iced::ContentFit::Contain);
+        let panel_icon: Element<'_, Message> =
+            if let Some(handle) = crate::panel_icon::load(&self.config.panel_icon) {
+                cosmic::widget::image(handle)
+                    .width(Length::Fixed(icon_width))
+                    .height(Length::Fixed(icon_height))
+                    .content_fit(cosmic::iced::ContentFit::Contain)
+                    .into()
+            } else {
+                let name = if self.config.panel_icon.starts_with("file:") {
+                    "start-here-symbolic"
+                } else {
+                    self.config.panel_icon.as_str()
+                };
+                cosmic::widget::icon::from_name(name)
+                    .symbolic(true)
+                    .size(icon_size.0)
+                    .icon()
+                    .width(Length::Fixed(icon_width))
+                    .height(Length::Fixed(icon_height))
+                    .content_fit(cosmic::iced::ContentFit::Contain)
+                    .into()
+            };
         // The mark's transparent SVG margins make its visible center sit high and left.
         let panel_icon = container(panel_icon).padding([2, 0, 0, 2]);
         self.core

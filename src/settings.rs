@@ -6,6 +6,7 @@ use cosmic::app::{Core, Task};
 use cosmic::iced::{Alignment, Length, Subscription};
 use cosmic::widget::{button, column, container, divider, radio, row, scrollable, text, toggler};
 use cosmic::{Application, ApplicationExt, Element};
+use std::path::PathBuf;
 
 use crate::config::{Config, ListMode, MenuPosition, RightSide, Search, Slot, TileFinish, SLOTS};
 use crate::fl;
@@ -24,6 +25,7 @@ pub struct Settings {
     /// for the dropdown (with "Automatic" first) and ids side by side.
     slot_names: Vec<Vec<String>>,
     slot_ids: Vec<Vec<String>>,
+    icon_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +67,9 @@ pub enum Message {
     SaveAnimation,
     SetSearch(Search),
     SetIcon(String),
+    BrowseIconFile,
+    IconFileSelection(Result<Option<(String, PathBuf)>, String>),
+    ValidateIconFile(String, Result<(), String>),
     SetLocked(bool),
     /// Pick a slot's app by dropdown index: 0 is "Automatic".
     SetDefaultApp(Slot, usize),
@@ -136,6 +141,7 @@ impl Application for Settings {
             apps,
             slot_names,
             slot_ids,
+            icon_error: None,
         };
         settings.set_header_title(fl!("settings-title"));
         let title = match settings.core.main_window_id() {
@@ -181,8 +187,59 @@ impl Application for Settings {
                 self.change(|c| c.search = search);
             }
             Message::SetIcon(name) => {
+                self.icon_error = None;
                 self.change(|c| c.panel_icon = name);
             }
+            Message::BrowseIconFile => {
+                let title = fl!("settings-icon-browse-title");
+                let filter_label = fl!("settings-icon-image-files");
+                return cosmic::task::future(async move {
+                    use cosmic::dialog::file_chooser::{self, FileFilter};
+
+                    let filter = FileFilter::new(&filter_label)
+                        .glob("*.png")
+                        .glob("*.jpg")
+                        .glob("*.jpeg")
+                        .glob("*.webp")
+                        .glob("*.bmp")
+                        .glob("*.gif");
+                    let dialog = file_chooser::open::Dialog::new()
+                        .title(title)
+                        .filter(filter);
+                    let selection = match dialog.open_file().await {
+                        Ok(response) => {
+                            let url = response.url().to_string();
+                            response
+                                .url()
+                                .to_file_path()
+                                .map(|path| Some((url, path)))
+                                .map_err(|()| fl!("settings-icon-invalid-file-url"))
+                        }
+                        Err(file_chooser::Error::Cancelled) => Ok(None),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    Message::IconFileSelection(selection)
+                });
+            }
+            Message::IconFileSelection(Ok(Some((url, path)))) => {
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            crate::panel_icon::decode(&path).map(|_| ())
+                        })
+                        .await
+                        .map_err(|error| error.to_string())?
+                    },
+                    move |result| cosmic::action::app(Message::ValidateIconFile(url, result)),
+                );
+            }
+            Message::IconFileSelection(Ok(None)) => {}
+            Message::IconFileSelection(Err(error)) => self.icon_error = Some(error),
+            Message::ValidateIconFile(url, Ok(())) => {
+                self.icon_error = None;
+                self.change(|c| c.panel_icon = url);
+            }
+            Message::ValidateIconFile(_, Err(error)) => self.icon_error = Some(error),
             Message::SetMostUsed(on) => {
                 self.change(|c| c.show_most_used = on);
             }
@@ -388,11 +445,15 @@ impl Application for Settings {
             );
         }
 
-        let icon_field = cosmic::widget::text_input::text_input(
-            fl!("settings-icon-hint"),
-            &self.config.panel_icon,
-        )
-        .on_input(Message::SetIcon);
+        let custom_icon_path = crate::panel_icon::selected_path(&self.config.panel_icon);
+        let icon_name = if custom_icon_path.is_some() {
+            ""
+        } else {
+            self.config.panel_icon.as_str()
+        };
+        let icon_field =
+            cosmic::widget::text_input::text_input(fl!("settings-icon-hint"), icon_name)
+                .on_input(Message::SetIcon);
         let mut icon_pick = column::with_capacity(4)
             .spacing(space / 2)
             .push(text::title4(fl!("settings-icon")));
@@ -401,14 +462,25 @@ impl Application for Settings {
             ("view-app-grid-symbolic", "icon-grid"),
             ("open-menu-symbolic", "icon-menu"),
         ] {
-            icon_pick = icon_pick.push(radio(
-                text::body(fl!(key)),
-                name,
-                Some(self.config.panel_icon.as_str()),
-                |n| Message::SetIcon(n.to_owned()),
-            ));
+            icon_pick = icon_pick.push(radio(text::body(fl!(key)), name, Some(icon_name), |n| {
+                Message::SetIcon(n.to_owned())
+            }));
         }
-        icon_pick = icon_pick.push(icon_field);
+        icon_pick = icon_pick
+            .push(icon_field)
+            .push(button::standard(fl!("settings-icon-browse")).on_press(Message::BrowseIconFile));
+        if let Some(path) = custom_icon_path {
+            icon_pick = icon_pick.push(
+                row::with_capacity(2)
+                    .spacing(space)
+                    .align_y(Alignment::Center)
+                    .push(text::caption(path.display().to_string()).width(Length::Fill))
+                    .push(
+                        button::standard(fl!("settings-icon-use-name"))
+                            .on_press(Message::SetIcon("start-here-symbolic".into())),
+                    ),
+            );
+        }
 
         let mut list_mode = column::with_capacity(4)
             .spacing(space / 2)
@@ -550,9 +622,12 @@ impl Application for Settings {
                 .into()
         };
 
-        let status = match &self.error {
-            Some(e) => text::caption(fl!("settings-save-failed", reason = e.clone())),
-            None => text::caption(fl!("settings-saved")),
+        let status = match (&self.error, &self.icon_error) {
+            (Some(error), _) => text::caption(fl!("settings-save-failed", reason = error.clone())),
+            (None, Some(error)) => {
+                text::caption(fl!("settings-icon-select-failed", reason = error.clone()))
+            }
+            (None, None) => text::caption(fl!("settings-saved")),
         };
 
         let content: Element<'_, Message> = match self.active_tab {

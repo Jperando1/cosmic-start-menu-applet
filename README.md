@@ -116,6 +116,8 @@ Bind it to Super (`Super_L`). Press Super and the menu opens.
   shown when available. Right-click the tile to remove it.
 - **Settings:** open the menu and click on the **Start Menu Settings** icon on 
   the left rail. You can also run `cosmic-start-menu-applet --settings`.
+  In **General**, the panel button can use an installed icon name or a PNG,
+  JPEG, WebP, BMP, or GIF image selected from disk.
 
 ## Config
 

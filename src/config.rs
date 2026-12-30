@@ -301,7 +301,7 @@ pub struct Config {
     pub right_side: RightSide,
     /// Medium tiles across a group: 2 or 3.
     pub tile_columns: u8,
-    /// Icon name for the panel button.
+    /// Icon name or `file://` URL for the panel button.
     pub panel_icon: String,
     pub menu_position: MenuPosition,
     /// Open and close transition durations in milliseconds.
@@ -356,8 +356,9 @@ const HEADER: &str = "\
 # `size` is small | medium | wide. `source` is reserved for live tiles.
 # `list_mode` is az | category | folders; `right_side` is tiles | favourites | recent.
 # `tile_columns` is how many Medium tiles fit across a group: 2 or 3.
-# `panel_icon` is any installed icon name. `menu_position` places the
-# Super-key menu: corner | top | centre. `[search]` toggles result sections.
+# `panel_icon` is an installed icon name or a `file://` image URL.
+# `menu_position` places the Super-key menu: corner | top | centre. `[search]`
+# toggles result sections.
 # `open_animation_ms` and `close_animation_ms` set transition durations (0–500).
 # `locked` hides the menu's own view switches; use the Settings window.
 # `hidden_app_ids` hides apps from the browse list and Most used, not search.

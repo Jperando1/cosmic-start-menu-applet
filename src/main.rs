@@ -16,6 +16,7 @@ mod launch;
 mod launcher;
 mod media;
 mod motion;
+mod panel_icon;
 mod process;
 mod remote;
 mod search;

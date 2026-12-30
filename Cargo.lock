@@ -1072,6 +1072,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unic-langid",
+ "url",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
