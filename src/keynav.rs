@@ -15,8 +15,8 @@ pub enum Zone {
     List,
     /// The pinned tiles: a variable-width grid, so all four arrows work.
     Tiles,
-    /// The thin left strip of account, default-app, Settings and Power
-    /// buttons.
+    /// The thin left strip of account, default-app, menu-settings, system
+    /// Settings and Power buttons.
     Rail,
 }
 

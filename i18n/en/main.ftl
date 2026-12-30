@@ -22,7 +22,6 @@ power-restart = Restart
 power-shut-down = Shut down
 power-failed = Couldn’t { $action }: { $error }
 rail-files = Files
-rail-settings = Settings
 rail-account = Account settings
 ctx-pin = Pin to Start
 ctx-unpin = Unpin from Start

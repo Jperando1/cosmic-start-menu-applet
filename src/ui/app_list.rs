@@ -367,8 +367,6 @@ pub enum Line {
     },
     /// An app inside an open folder: the same row, indented.
     FolderApp(usize),
-    /// The Start Menu Settings entry, the last line of the column.
-    Settings,
 }
 
 /// What Enter does on a line the keyboard can land on.
@@ -378,8 +376,6 @@ pub enum Act {
     App(usize),
     /// Open or close this folder.
     Folder(usize),
-    /// Open the Start Menu's own settings.
-    Settings,
 }
 
 /// A line the keyboard can land on: what it does, and where it sits in the
@@ -397,7 +393,6 @@ pub fn act(line: &Line) -> Option<Act> {
     match *line {
         Line::App(i) | Line::FolderApp(i) => Some(Act::App(i)),
         Line::Folder { index, .. } => Some(Act::Folder(index)),
-        Line::Settings => Some(Act::Settings),
         Line::Label(_) | Line::Letter(_) | Line::Category(_) => None,
     }
 }
@@ -511,9 +506,6 @@ pub fn plan(v: &ListView<'_>) -> Vec<Line> {
             az(&mut out, apps::sections_of_excluding(list, v.loose, &top));
         }
     }
-    // Last line, under every section: Settings belongs with the apps rather
-    // than pinned beneath them.
-    out.push(Line::Settings);
     out
 }
 
@@ -538,7 +530,6 @@ pub fn view<'a>(v: ListView<'a>, focus: Option<usize>) -> Element<'a, Message> {
                 .padding([0, 0, 0, 16])
                 .into(),
             Line::Folder { index, open } => folder_row(index, &v.folders[index], open, on),
-            Line::Settings => settings_row(on),
         });
     }
     thin_scroll(scrollable(container(col).padding([
@@ -555,30 +546,6 @@ pub fn view<'a>(v: ListView<'a>, focus: Option<usize>) -> Element<'a, Message> {
     .width(Length::Fixed(LIST_WIDTH))
     .height(Length::Fill)
     .into()
-}
-
-/// The "Start Menu Settings" entry: the last row of the app list, drawn like
-/// any installed app so it reads as one more item rather than a fixture.
-pub fn settings_row<'a>(selected: bool) -> Element<'a, Message> {
-    let body = row::with_children(vec![
-        icon_box(icon::from_name("preferences-system").size(ICON).into()),
-        text::body(fl!("menu-settings"))
-            .wrapping(cosmic::iced::widget::text::Wrapping::None)
-            .into(),
-    ])
-    .spacing(12)
-    .align_y(Alignment::Center);
-    button::custom(centred(body))
-        .class(if selected {
-            selected_button()
-        } else {
-            quiet_button()
-        })
-        .padding([0, ROW_GUTTER])
-        .width(Length::Fill)
-        .height(Length::Fixed(ROW_HEIGHT))
-        .on_press(Message::OpenSettings)
-        .into()
 }
 
 /// The Category view's jump grid: two columns of category names.
@@ -766,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_is_headers_rows_and_settings_last() {
+    fn the_plan_contains_only_app_lines_and_headers() {
         let apps = vec![app("a", "Alpha"), app("b", "Beta"), app("c", "Alfa")];
         let open = HashSet::new();
         let lines = plan(&view_of(&apps, &[], &open));
@@ -778,7 +745,6 @@ mod tests {
                 Line::App(2),
                 Line::Letter('B'),
                 Line::App(1),
-                Line::Settings,
             ]
         );
     }
@@ -789,16 +755,15 @@ mod tests {
         let open = HashSet::new();
         let lines = plan(&view_of(&apps, &[], &open));
         let stops = stops(&lines);
-        // Two apps and the Settings row; neither letter header is a stop.
+        // Only app rows are stops; neither letter header is one.
         assert_eq!(
             stops.iter().map(|s| s.act).collect::<Vec<_>>(),
-            vec![Act::App(0), Act::App(1), Act::Settings]
+            vec![Act::App(0), Act::App(1)]
         );
         assert_eq!(stops[0].y, HEADER_HEIGHT);
         assert_eq!(stops[0].h, ROW_HEIGHT);
         // The second app sits under its own header as well as the first row.
         assert_eq!(stops[1].y, 2.0 * HEADER_HEIGHT + ROW_HEIGHT);
-        assert_eq!(stops[2].y, 2.0 * HEADER_HEIGHT + 2.0 * ROW_HEIGHT);
     }
 
     #[test]
@@ -892,14 +857,11 @@ mod tests {
         let mut v = view_of(&apps, &folders, &open);
         v.mode = ListMode::Folders;
         let lines = plan(&v);
-        // Everything but the trailing Settings row is the Folders block: its
-        // label, two folder rows, and the open folder's app. `app.rs` places a
-        // letter jump with `block_height`; if that disagrees with the height
-        // the plan draws (as a header height did), the jump lands off by the
-        // difference.
-        let block: Vec<&Line> = lines.iter().filter(|l| **l != Line::Settings).collect();
-        let drawn: f32 = block.iter().copied().map(line_height).sum();
-        assert_eq!(block.len(), 4);
+        // The Folders block is its label, two folder rows and the open
+        // folder's app. `app.rs` places a letter jump with `block_height`; if
+        // that disagrees with the height the plan draws, the jump lands off.
+        let drawn: f32 = lines.iter().map(line_height).sum();
+        assert_eq!(lines.len(), 4);
         assert_eq!(drawn, block_height(folders.len() + 1));
     }
 }

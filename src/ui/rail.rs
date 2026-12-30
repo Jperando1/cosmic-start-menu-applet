@@ -1,5 +1,5 @@
-//! The thin left strip: account at the top; Files, Settings and Power at the
-//! bottom, like Windows 10. Icons only; the name is in the tooltip.
+//! The thin left strip: account at the top, default-app and menu settings
+//! below it, then system settings and Power at the bottom.
 
 use cosmic::iced::{Alignment, Length, Point};
 use cosmic::widget::{button, column, container, icon, popover, row, text, tooltip, Space};
@@ -27,6 +27,7 @@ const AVATAR_GAP: f32 = 16.0;
 pub enum Item {
     Account,
     Slot(Slot),
+    MenuSettings,
     Settings,
     Power,
 }
@@ -39,6 +40,7 @@ pub fn items(panel: &SystemPanel) -> Vec<Item> {
             .filter(|&s| panel.shown(s))
             .map(Item::Slot),
     );
+    out.push(Item::MenuSettings);
     out.push(Item::Settings);
     out.push(Item::Power);
     out
@@ -50,7 +52,8 @@ pub fn message(item: Item, power_open: bool) -> Message {
     match item {
         Item::Account => Message::OpenAccount,
         Item::Slot(slot) => Message::OpenSlot(slot),
-        Item::Settings => Message::OpenSettingsApp,
+        Item::MenuSettings => Message::OpenSettings,
+        Item::Settings => Message::OpenSystemSettings,
         Item::Power => Message::PowerMenu(!power_open),
     }
 }
@@ -181,9 +184,9 @@ pub fn view<'a>(
     focus: Option<usize>,
     lead: u16,
 ) -> Element<'a, Message> {
-    // Avatar, then the default-app cluster right under it, then all the
-    // slack, then Settings and Power as one bottom cluster. Built by walking
-    // `items`, so the keyboard's n'th rail button is this one.
+    // Avatar, the default-app cluster and menu settings, then all the slack,
+    // then system Settings and Power. Built by walking `items`, so the
+    // keyboard's n'th rail button is this one.
     let mut col = column::with_capacity(8);
     for (n, item) in items(panel).into_iter().enumerate() {
         let on = Some(n) == focus;
@@ -196,12 +199,18 @@ pub fn view<'a>(
                 let (glyph, key) = slot_face(slot);
                 col.push(rail_button(glyph, fl!(key), msg, on))
             }
+            Item::MenuSettings => col.push(rail_button(
+                "preferences-other-symbolic",
+                fl!("menu-settings"),
+                msg,
+                on,
+            )),
             Item::Settings => col
                 // All the slack above the bottom cluster.
                 .push(Space::new().height(Length::Fill))
                 .push(rail_button(
                     "preferences-system-symbolic",
-                    fl!("rail-settings"),
+                    fl!("search-settings"),
                     msg,
                     on,
                 )),
@@ -245,7 +254,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_rail_lists_account_shown_slots_settings_and_power() {
+    fn the_rail_lists_account_shown_slots_both_settings_and_power() {
         let mut panel = SystemPanel::default();
         for slot in crate::config::SLOTS {
             panel.set_shown(slot, true);
@@ -253,8 +262,10 @@ mod tests {
         let all = items(&panel);
         assert_eq!(all.first(), Some(&Item::Account));
         assert_eq!(all.last(), Some(&Item::Power));
+        assert_eq!(all[all.len() - 4], Item::Slot(Slot::TaskManager));
         assert_eq!(all[all.len() - 2], Item::Settings);
-        assert_eq!(all.len(), crate::config::SLOTS.len() + 3);
+        assert_eq!(all[all.len() - 3], Item::MenuSettings);
+        assert_eq!(all.len(), crate::config::SLOTS.len() + 4);
         // A hidden slot leaves the list, so the keyboard cannot land on a
         // button that is not drawn.
         panel.set_shown(Slot::Terminal, false);
@@ -270,8 +281,12 @@ mod tests {
             Message::OpenAccount
         ));
         assert!(matches!(
+            message(Item::MenuSettings, false),
+            Message::OpenSettings
+        ));
+        assert!(matches!(
             message(Item::Settings, false),
-            Message::OpenSettingsApp
+            Message::OpenSystemSettings
         ));
         assert!(matches!(
             message(Item::Slot(Slot::Files), false),

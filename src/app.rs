@@ -587,6 +587,7 @@ pub enum Message {
     Power(Power),
     ShowError(String),
     OpenSettings,
+    OpenSystemSettings,
     Query(String),
     KeyPress(Key),
     /// A plain letter with the highlight in the app list: a jump to that
@@ -635,7 +636,6 @@ pub enum Message {
     RemoveGroup(usize),
     /// One of the rail's default-app shortcuts.
     OpenSlot(Slot),
-    OpenSettingsApp,
     OpenAccount,
 }
 
@@ -1645,7 +1645,6 @@ impl App {
             Zone::List => match self.list_stops().get(spot.index).map(|s| s.act) {
                 Some(ui::app_list::Act::App(i)) => self.update(Message::Launch(i)),
                 Some(ui::app_list::Act::Folder(i)) => self.update(Message::ToggleFolder(i)),
-                Some(ui::app_list::Act::Settings) => self.update(Message::OpenSettings),
                 None => Task::none(),
             },
             Zone::Tiles => {
@@ -2623,6 +2622,11 @@ impl Application for App {
                 // A window over the popup would leave it orphaned beneath.
                 self.close_popup()
             }
+            Message::OpenSystemSettings => {
+                let r = crate::session::open_settings_page(None);
+                self.report(r);
+                self.close_popup()
+            }
             Message::ShowError(e) => {
                 self.error = Some(e);
                 Task::none()
@@ -2654,11 +2658,6 @@ impl Application for App {
                         Task::none()
                     }
                 }
-            }
-            Message::OpenSettingsApp => {
-                let r = crate::session::open_settings_page(None);
-                self.report(r);
-                self.close_popup()
             }
             Message::OpenAccount => {
                 let r = crate::session::open_settings_page(Some("users"));
@@ -2814,11 +2813,22 @@ impl Application for App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        // No right-click menu: a missed left-click kept opening Settings,
-        // which now sits as the last row of the app list instead.
+        // No right-click menu on the panel applet.
+        let icon_size = self.core.applet.suggested_size(true);
+        let icon_width = f32::from(icon_size.0) * 1.5;
+        let icon_height = f32::from(icon_size.1) * 1.5;
+        let panel_icon = cosmic::widget::icon::from_name(self.config.panel_icon.as_str())
+            .symbolic(true)
+            .size(icon_size.0)
+            .icon()
+            .width(Length::Fixed(icon_width))
+            .height(Length::Fixed(icon_height))
+            .content_fit(cosmic::iced::ContentFit::Contain);
+        // The mark's transparent SVG margins make its visible center sit high and left.
+        let panel_icon = container(panel_icon).padding([2, 0, 0, 2]);
         self.core
             .applet
-            .icon_button(&self.config.panel_icon)
+            .button_from_element(panel_icon, true)
             .on_press(Message::TogglePopup)
             .into()
     }
