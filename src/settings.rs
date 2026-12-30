@@ -18,11 +18,20 @@ pub struct Settings {
     config: Config,
     error: Option<String>,
     confirm_reset: bool,
+    active_tab: SettingsTab,
     apps: Vec<crate::apps::App>,
     /// Installed candidates per default-app slot, in `SLOTS` order. Names
     /// for the dropdown (with "Automatic" first) and ids side by side.
     slot_names: Vec<Vec<String>>,
     slot_ids: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Tiles,
+    Search,
+    Apps,
 }
 
 /// The freedesktop category a slot's candidates carry.
@@ -46,6 +55,7 @@ fn slot_label(slot: Slot) -> &'static str {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    SelectTab(SettingsTab),
     SetFinish(TileFinish),
     SetMostUsed(bool),
     SetColumns(u8),
@@ -122,6 +132,7 @@ impl Application for Settings {
             config: Config::load(),
             error: None,
             confirm_reset: false,
+            active_tab: SettingsTab::General,
             apps,
             slot_names,
             slot_ids,
@@ -136,6 +147,7 @@ impl Application for Settings {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::SelectTab(tab) => self.active_tab = tab,
             Message::SetFinish(finish) => {
                 self.change(|c| c.finish = finish);
             }
@@ -543,36 +555,68 @@ impl Application for Settings {
             None => text::caption(fl!("settings-saved")),
         };
 
-        let body = column::with_capacity(28)
-            .spacing(space)
+        let content: Element<'_, Message> = match self.active_tab {
+            SettingsTab::General => column::with_capacity(9)
+                .spacing(space)
+                .push(locked)
+                .push(divider::horizontal::default())
+                .push(position)
+                .push(divider::horizontal::default())
+                .push(columns)
+                .push(divider::horizontal::default())
+                .push(right_side)
+                .push(divider::horizontal::default())
+                .push(icon_pick)
+                .into(),
+            SettingsTab::Tiles => column::with_capacity(9)
+                .spacing(space)
+                .push(finish)
+                .push(divider::horizontal::default())
+                .push(animation)
+                .push(divider::horizontal::default())
+                .push(tile_names)
+                .push(tile_colors)
+                .push(divider::horizontal::default())
+                .push(reset)
+                .into(),
+            SettingsTab::Search => column::with_capacity(7)
+                .spacing(space)
+                .push(sections)
+                .push(divider::horizontal::default())
+                .push(list_mode)
+                .push(divider::horizontal::default())
+                .push(most_used)
+                .into(),
+            SettingsTab::Apps => column::with_capacity(3)
+                .spacing(space)
+                .push(defaults)
+                .push(divider::horizontal::default())
+                .push(hidden_apps)
+                .into(),
+        };
+
+        let mut tabs = row::with_capacity(4).spacing(space / 2);
+        for (tab, label) in [
+            (SettingsTab::General, fl!("settings-tab-general")),
+            (SettingsTab::Tiles, fl!("settings-tab-tiles")),
+            (SettingsTab::Search, fl!("settings-tab-search")),
+            (SettingsTab::Apps, fl!("settings-tab-apps")),
+        ] {
+            let tab_button = if self.active_tab == tab {
+                button::suggested(label)
+            } else {
+                button::standard(label)
+            };
+            tabs = tabs.push(
+                tab_button
+                    .on_press(Message::SelectTab(tab))
+                    .width(Length::Fill),
+            );
+        }
+
+        let footer = column::with_capacity(2)
+            .spacing(space / 2)
             .padding(space)
-            .push(locked)
-            .push(divider::horizontal::default())
-            .push(list_mode)
-            .push(divider::horizontal::default())
-            .push(right_side)
-            .push(divider::horizontal::default())
-            .push(finish)
-            .push(divider::horizontal::default())
-            .push(columns)
-            .push(divider::horizontal::default())
-            .push(position)
-            .push(divider::horizontal::default())
-            .push(animation)
-            .push(divider::horizontal::default())
-            .push(sections)
-            .push(divider::horizontal::default())
-            .push(icon_pick)
-            .push(divider::horizontal::default())
-            .push(defaults)
-            .push(divider::horizontal::default())
-            .push(hidden_apps)
-            .push(divider::horizontal::default())
-            .push(most_used)
-            .push(tile_names)
-            .push(tile_colors)
-            .push(divider::horizontal::default())
-            .push(reset)
             .push(status)
             .push(
                 row::with_capacity(2)
@@ -580,10 +624,17 @@ impl Application for Settings {
                     .push(button::suggested(fl!("close")).on_press(Message::Close)),
             );
 
-        container(scrollable(body))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        container(
+            column::with_capacity(5)
+                .push(container(tabs).padding(space))
+                .push(divider::horizontal::default())
+                .push(scrollable(container(content).padding(space)).height(Length::Fill))
+                .push(divider::horizontal::default())
+                .push(footer),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 }
 
